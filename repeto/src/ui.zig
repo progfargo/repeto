@@ -77,6 +77,8 @@ var arenas: [tab_count]std.heap.ArenaAllocator = undefined;
 var msg_boxes: [tab_count]?*lv.lv_obj_t = @splat(null);
 var msg_labels: [tab_count]?*lv.lv_obj_t = @splat(null);
 var msg_timers: [tab_count]?*lv.lv_timer_t = @splat(null);
+/// Each tab's "back to top" button (shown once the page is scrolled down)
+var top_btns: [tab_count]?*lv.lv_obj_t = @splat(null);
 /// Event messages disappear after this time; messages describing the page state stay (showStickyMsg).
 pub var msg_timeout_ms: u32 = 10_000;
 
@@ -215,6 +217,7 @@ fn build(ui_scale: f32, active: Tab) !void {
         lv.lv_obj_set_flex_flow(t, lv.LV_FLEX_FLOW_COLUMN);
         lv.lv_obj_set_style_pad_all(t, dp(pad), 0);
         lv.lv_obj_set_style_pad_row(t, dp(gap), 0);
+        _ = lv.lv_obj_add_event_cb(t, onTabScroll, lv.LV_EVENT_SCROLL, null);
     }
     _ = lv.lv_obj_add_event_cb(tabview, onTabChanged, lv.LV_EVENT_VALUE_CHANGED, null);
 
@@ -286,7 +289,68 @@ fn beginTab(tab: Tab) Allocator {
         .info => {},
     }
     lv.lv_obj_scroll_to_y(tabs[i], 0, false);
+    top_btns[i] = makeTopButton(tabs[i]);
     return arenas[i].allocator();
+}
+
+// ---------------------------------------------------------------------------
+// Back to top
+
+/// Round up-arrow button floating at the bottom right of the page; hidden
+/// until the page is scrolled down.
+fn makeTopButton(page: ?*lv.lv_obj_t) ?*lv.lv_obj_t {
+    const b = lv.lv_button_create(page);
+    lv.lv_obj_add_flag(b, lv.LV_OBJ_FLAG_FLOATING);
+    lv.lv_obj_set_size(b, dp(44), dp(44));
+    lv.lv_obj_set_style_radius(b, lv.LV_RADIUS_CIRCLE, 0);
+    lv.lv_obj_set_style_bg_color(b, lv.lv_color_hex(color_primary), 0);
+    lv.lv_obj_set_style_shadow_width(b, dp(12), 0);
+    lv.lv_obj_set_style_shadow_opa(b, lv.LV_OPA_30, 0);
+    const icon = lv.lv_label_create(b);
+    lv.lv_label_set_text(icon, lv.LV_SYMBOL_UP);
+    lv.lv_obj_set_style_text_color(icon, lv.lv_color_hex(0xFFFFFF), 0);
+    lv.lv_obj_center(icon);
+    _ = lv.lv_obj_add_event_cb(b, onTopClicked, lv.LV_EVENT_CLICKED, null);
+    // Not in the focus group: a focused object is scrolled into view, which
+    // would fight the scroll to the top.
+    lv.lv_group_remove_obj(b);
+    lv.lv_obj_set_hidden(b, true);
+    return b;
+}
+
+/// Bottom right, above the status bar when it shows.
+fn placeTopButton(i: usize) void {
+    const b = top_btns[i] orelse return;
+    var y: i32 = 0;
+    if (msg_boxes[i]) |bar| {
+        if (!lv.lv_obj_is_hidden(bar)) y = -(lv.lv_obj_get_style_height(bar, 0) + dp(8));
+    }
+    lv.lv_obj_align(b, lv.LV_ALIGN_BOTTOM_RIGHT, 0, y);
+}
+
+fn onTabScroll(e: ?*lv.lv_event_t) callconv(.c) void {
+    const page = lv.lv_event_get_target_obj(e);
+    for (tabs, 0..) |t, i| {
+        if (t != page) continue;
+        const b = top_btns[i] orelse return;
+        // Shown once the page has scrolled by about a screen's third.
+        const away = lv.lv_obj_get_scroll_y(page) > @divTrunc(lv.lv_obj_get_height(page), 3);
+        if (away == lv.lv_obj_is_hidden(b)) {
+            lv.lv_obj_set_hidden(b, !away);
+            if (away) placeTopButton(i);
+        }
+        return;
+    }
+}
+
+fn onTopClicked(_: ?*lv.lv_event_t) callconv(.c) void {
+    lv.lv_obj_scroll_to_y(tabs[@intFromEnum(activeTab())], 0, true);
+}
+
+/// Test: the tab's back-to-top button, when it shows.
+pub fn topButton(tab: Tab) ?*lv.lv_obj_t {
+    const b = top_btns[@intFromEnum(tab)] orelse return null;
+    return if (lv.lv_obj_is_hidden(b)) null else b;
 }
 
 fn tabObj(tab: Tab) ?*lv.lv_obj_t {
@@ -689,6 +753,7 @@ fn hideMsg(i: usize) void {
         lv.lv_obj_set_hidden(b, true);
         lv.lv_label_set_text(msg_labels[i], "");
     }
+    placeTopButton(i);
 }
 
 fn putMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
@@ -733,6 +798,7 @@ fn putMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
     lv.lv_obj_set_style_text_color(b, lv.lv_color_hex(colors.fg), 0);
     lv.lv_label_set_text(lv.lv_obj_get_child(b, 0), colors.icon);
     lv.lv_label_set_text(msg_labels[i], zfmt(a, "{s}", .{msg}));
+    placeTopButton(i);
 }
 
 fn onMsgTap(e: ?*lv.lv_event_t) callconv(.c) void {
@@ -751,9 +817,12 @@ fn setPendingMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
     pending_msg[@intFromEnum(tab)] = .{ .kind = kind, .text = msg };
 }
 
-/// Puts the status bar in front of the page's content (later children draw on top).
+/// Puts the status bar and the back-to-top button in front of the page's
+/// content (later children draw on top).
 fn raiseMsg(tab: Tab) void {
-    if (msg_boxes[@intFromEnum(tab)]) |b| lv.lv_obj_move_foreground(b);
+    const i = @intFromEnum(tab);
+    if (top_btns[i]) |b| lv.lv_obj_move_foreground(b);
+    if (msg_boxes[i]) |b| lv.lv_obj_move_foreground(b);
 }
 
 fn flushPendingMsg(tab: Tab) void {
@@ -957,7 +1026,6 @@ fn renderMemoList() void {
     defer raiseMsg(.memo);
     const tab = tabObj(.memo);
 
-    const total_all = db.memoCount("") catch return dbError(.memo);
     const total = db.memoCount(search_key) catch return dbError(.memo);
     const total_pages = @max(1, @divTrunc(total + dbm.page_len - 1, dbm.page_len));
     if (page_no > total_pages) page_no = total_pages;
@@ -965,7 +1033,8 @@ fn renderMemoList() void {
     const list = db.memoPage(a, search_key, page_no) catch return dbError(.memo);
     const hints = db.hintList(a) catch return dbError(.memo);
 
-    const h = header(tab, "Memos", zfmt(a, "remaining memos: {d}", .{@max(0, dbm.memo_max_count - total_all)}));
+    const total_all = db.memoCount("") catch return dbError(.memo);
+    const h = header(tab, "Memos", zfmt(a, "Total memos: {d}", .{total_all}));
     hintsToggle(h.actions);
     refs.memo_new_btn = button(h.actions, lv.LV_SYMBOL_PLUS ++ " New", onMemoNew, null);
 
@@ -1218,7 +1287,6 @@ fn onInsertSubmit(e: ?*lv.lv_event_t) callconv(.c) void {
     db.memoInsert(body) catch |err| {
         switch (err) {
             error.Empty => showMsg(.memo, .warning, "You have left one or more fields empty."),
-            error.LimitReached => showMsg(.memo, .warning, "You have reached the maximum number of memos (1000). Please delete some memos."),
             error.SqliteError => dbError(.memo),
         }
         lv.lv_group_focus_obj(refs.insert_ta);
@@ -1386,6 +1454,7 @@ fn onHintDeleteYes(e: ?*lv.lv_event_t) callconv(.c) void {
 
 fn renderInfo() void {
     _ = beginTab(.info);
+    defer raiseMsg(.info);
     const tab = tabObj(.info);
 
     const about = card(tab);

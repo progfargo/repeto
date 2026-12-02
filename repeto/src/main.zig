@@ -729,6 +729,25 @@ fn runTest() !void {
             return error.TestFailed;
         }
         shot("11b_wheel");
+
+        // Back to top: shows once scrolled down, a tap scrolls to the top.
+        lv.lv_obj_scroll_to_y(tab, lv.lv_obj_get_height(tab), false);
+        settle();
+        const top_btn = ui.topButton(.memo) orelse {
+            std.debug.print("test: FAIL, back-to-top button not shown\n", .{});
+            return error.TestFailed;
+        };
+        shot("11c_back_to_top");
+        try tap(top_btn);
+        var waited: u32 = 0;
+        while (lv.lv_obj_get_scroll_y(tab) > 0 and waited < 2000) : (waited += 20) {
+            sdl.SDL_Delay(20);
+            settle();
+        }
+        if (lv.lv_obj_get_scroll_y(tab) != 0 or ui.topButton(.memo) != null) {
+            std.debug.print("test: FAIL, back to top (scroll {d})\n", .{lv.lv_obj_get_scroll_y(tab)});
+            return error.TestFailed;
+        }
     }
 
     // Window size and scale change

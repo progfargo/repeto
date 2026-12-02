@@ -7,7 +7,6 @@ const c = @import("c");
 pub const Error = error{SqliteError};
 
 pub const memo_max_runes = 250;
-pub const memo_max_count = 1000;
 pub const page_len = 30;
 const day: i64 = 86400;
 const expire_seconds: i64 = 31 * day;
@@ -45,7 +44,7 @@ pub fn freeHints(gpa: std.mem.Allocator, list: []const Hint) void {
     gpa.free(list);
 }
 
-pub const MemoInsertError = error{ Empty, LimitReached } || Error;
+pub const MemoInsertError = error{Empty} || Error;
 pub const HintError = error{ Empty, InvalidPrefix, InvalidUrlTemplate, Duplicate, NotFound, NoChange } || Error;
 
 /// "Copy the text" marker for sqlite3_bind_text (SQLITE_TRANSIENT in C),
@@ -222,7 +221,6 @@ pub const Db = struct {
     /// For tests: takes the record date as a parameter.
     pub fn memoInsertAt(db: *Db, body: []const u8, record_date: i64) MemoInsertError!void {
         if (body.len == 0) return error.Empty;
-        if (try db.memoCount("") >= memo_max_count) return error.LimitReached;
 
         var st = try Stmt.prepare(db, "insert into memo(recordDate, body) values(?, ?)");
         defer st.finalize();
@@ -525,15 +523,6 @@ test "memo insert, empty text, 250-character truncation" {
     try testing.expectEqual(1, list.len);
     try testing.expectEqual(250, try std.unicode.utf8CountCodepoints(list[0].body));
     try testing.expectEqual(localDayStart(now()), list[0].record_date);
-}
-
-test "memo limit 1000" {
-    var db = try testDb();
-    defer db.close();
-    try db.exec("BEGIN");
-    for (0..memo_max_count) |_| try db.memoInsertAt("x", 0);
-    try db.exec("COMMIT");
-    try testing.expectError(error.LimitReached, db.memoInsert("one more"));
 }
 
 test "memo search, paging, ordering" {
