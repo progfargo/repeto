@@ -76,6 +76,9 @@ var arenas: [tab_count]std.heap.ArenaAllocator = undefined;
 /// Her sekmenin mesaj kutusu (yoksa null)
 var msg_boxes: [tab_count]?*lv.lv_obj_t = @splat(null);
 var msg_labels: [tab_count]?*lv.lv_obj_t = @splat(null);
+var msg_timers: [tab_count]?*lv.lv_timer_t = @splat(null);
+/// Olay mesajları bu süre sonra kaybolur; sayfanın durumunu anlatan mesajlar kalır (showStickyMsg).
+pub var msg_timeout_ms: u32 = 10_000;
 
 /// "önek: " kısımları görünsün mü (varsayılan gizli)
 var hints_visible = false;
@@ -253,6 +256,7 @@ fn beginTab(tab: Tab) Allocator {
     lv.lv_obj_clean(tabs[i]);
     msg_boxes[i] = null;
     msg_labels[i] = null;
+    stopMsgTimer(i);
     _ = arenas[i].reset(.retain_capacity);
     // Sekmeyle ilgili test referanslarını sıfırla
     switch (tab) {
@@ -656,37 +660,90 @@ fn header(parent: ?*lv.lv_obj_t, title_text: [*:0]const u8, subtitle: [*:0]const
     return .{ .card = c, .actions = actions, .subtitle = sub };
 }
 
-/// Sekmenin üstüne mesaj kutusu koyar (varsa günceller).
+/// Olay mesajı: bir süre sonra kaybolur.
 fn showMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
+    putMsg(tab, kind, msg);
     const i = @intFromEnum(tab);
+    msg_timers[i] = lv.lv_timer_create(onMsgTimeout, msg_timeout_ms, @ptrFromInt(i + 1));
+}
+
+/// Sayfanın durumunu anlatan mesaj: sayfa değişene kadar kalır.
+fn showStickyMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
+    putMsg(tab, kind, msg);
+}
+
+fn stopMsgTimer(i: usize) void {
+    if (msg_timers[i]) |t| lv.lv_timer_delete(t);
+    msg_timers[i] = null;
+}
+
+fn onMsgTimeout(t: ?*lv.lv_timer_t) callconv(.c) void {
+    const i = @intFromPtr(lv.lv_timer_get_user_data(t)) - 1;
+    stopMsgTimer(i);
+    hideMsg(i);
+}
+
+fn hideMsg(i: usize) void {
+    if (msg_boxes[i]) |b| {
+        lv.lv_obj_set_hidden(b, true);
+        lv.lv_label_set_text(msg_labels[i], "");
+    }
+}
+
+fn putMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
+    const i = @intFromEnum(tab);
+    stopMsgTimer(i);
     const a = arenas[i].allocator();
     const colors = msgColors(kind);
     if (msg_boxes[i] == null) {
+        // Durum çubuğu: sayfanın altında, yerleşimin dışında yüzen iki satır;
+        // mesaj gelip gidince sayfa yerinden oynamaz.
+        const line_h = lv.lv_font_get_line_height(font_normal);
         const b = lv.lv_obj_create(tabs[i]);
-        lv.lv_obj_set_size(b, lv.lv_pct(100), lv.LV_SIZE_CONTENT);
-        lv.lv_obj_set_style_pad_all(b, dp(pad), 0);
+        lv.lv_obj_add_flag(b, lv.LV_OBJ_FLAG_FLOATING);
+        lv.lv_obj_set_size(b, lv.lv_pct(100), 2 * line_h + 2 * dp(10));
+        lv.lv_obj_align(b, lv.LV_ALIGN_BOTTOM_MID, 0, 0);
+        lv.lv_obj_set_style_pad_hor(b, dp(pad), 0);
+        lv.lv_obj_set_style_pad_ver(b, dp(10), 0);
         lv.lv_obj_set_style_radius(b, dp(12), 0);
         lv.lv_obj_set_style_border_width(b, 0, 0);
+        lv.lv_obj_set_style_shadow_width(b, dp(12), 0);
+        lv.lv_obj_set_style_shadow_opa(b, lv.LV_OPA_20, 0);
         lv.lv_obj_set_scrollable(b, false);
+        // Sayfanın altını örter: dokununca kapanır.
+        _ = lv.lv_obj_add_event_cb(b, onMsgTap, lv.LV_EVENT_CLICKED, @ptrFromInt(i + 1));
         lv.lv_obj_set_flex_flow(b, lv.LV_FLEX_FLOW_ROW);
         lv.lv_obj_set_flex_align(b, lv.LV_FLEX_ALIGN_START, lv.LV_FLEX_ALIGN_CENTER, lv.LV_FLEX_ALIGN_CENTER);
         lv.lv_obj_set_style_pad_column(b, dp(10), 0);
-        const icon = lv.lv_label_create(b);
+        _ = lv.lv_label_create(b); // ikon
         const l = label(b, "");
         lv.lv_obj_set_width(l, 1);
         lv.lv_obj_set_flex_grow(l, 1);
-        _ = icon;
-        // Başlık kartının hemen altına (başlık her zaman ilk çocuk)
-        lv.lv_obj_move_to_index(b, if (lv.lv_obj_get_child_count(tabs[i]) > 1) 1 else 0);
+        // En çok iki satır; daha uzun metin "..." ile biter.
+        lv.lv_obj_set_style_max_height(l, 2 * line_h, 0);
+        lv.lv_label_set_long_mode(l, lv.LV_LABEL_LONG_MODE_DOTS);
         msg_boxes[i] = b;
         msg_labels[i] = l;
     }
     const b = msg_boxes[i];
+    lv.lv_obj_move_foreground(b);
+    lv.lv_obj_set_hidden(b, false);
     lv.lv_obj_set_style_bg_color(b, lv.lv_color_hex(colors.bg), 0);
     lv.lv_obj_set_style_text_color(b, lv.lv_color_hex(colors.fg), 0);
     lv.lv_label_set_text(lv.lv_obj_get_child(b, 0), colors.icon);
     lv.lv_label_set_text(msg_labels[i], zfmt(a, "{s}", .{msg}));
-    lv.lv_obj_scroll_to_y(tabs[i], 0, false);
+}
+
+fn onMsgTap(e: ?*lv.lv_event_t) callconv(.c) void {
+    const i = @intFromPtr(lv.lv_event_get_user_data(e)) - 1;
+    stopMsgTimer(i);
+    hideMsg(i);
+}
+
+/// Test modu: sekmenin durum çubuğu (görünmüyorsa null)
+pub fn msgBar(tab: Tab) ?*lv.lv_obj_t {
+    const b = msg_boxes[@intFromEnum(tab)] orelse return null;
+    return if (lv.lv_obj_is_hidden(b)) null else b;
 }
 
 fn setPendingMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
@@ -702,7 +759,7 @@ fn flushPendingMsg(tab: Tab) void {
 }
 
 fn dbError(tab: Tab) void {
-    showMsg(tab, .warning, "Database error.");
+    showStickyMsg(tab, .warning, "Database error.");
 }
 
 /// Hint önek görünürlüğünü değiştiren ikon butonu (Today ve Memo'da).
@@ -848,7 +905,7 @@ fn renderToday() void {
 
     flushPendingMsg(.today);
     if (list.len == 0) {
-        showMsg(.today, .info, "No reviews for today.");
+        showStickyMsg(.today, .info, "No reviews for today.");
         return;
     }
     // Memo listesindeki gibi sık dizilen tek satırlık kartlar: metin | noktalar
@@ -904,7 +961,7 @@ fn renderMemoList() void {
 
     flushPendingMsg(.memo);
     if (list.len == 0) {
-        showMsg(.memo, .warning, "Empty list.");
+        showStickyMsg(.memo, .warning, "Empty list.");
         return;
     }
 
@@ -1171,7 +1228,7 @@ fn renderHintList() void {
 
     flushPendingMsg(.hint);
     if (list.len == 0) {
-        showMsg(.hint, .warning, "Empty list.");
+        showStickyMsg(.hint, .warning, "Empty list.");
         return;
     }
     for (list, 0..) |hint, i| {
@@ -1363,5 +1420,8 @@ pub fn setInsets(top: i32, bottom: i32, left: i32, right: i32) void {
 /// Test modu: o anki mesaj kutusunun metni (yoksa "")
 pub fn currentMsg(tab: Tab) []const u8 {
     const l = msg_labels[@intFromEnum(tab)] orelse return "";
+    if (msg_boxes[@intFromEnum(tab)]) |b| {
+        if (lv.lv_obj_is_hidden(b)) return "";
+    }
     return std.mem.span(lv.lv_label_get_text(l));
 }

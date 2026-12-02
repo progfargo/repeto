@@ -570,6 +570,9 @@ fn runTest() !void {
     shot("02_hint_form");
     try tap(ui.refs.hint_submit_btn);
     try expectMsg(.hint, "Record has been saved.");
+    // Durum çubuğuna dokununca kapanır.
+    try tap(ui.msgBar(.hint));
+    try expectMsg(.hint, "");
 
     try tap(ui.refs.hint_new_btn);
     try typeInto(ui.refs.hint_prefix_ta, "1yanlış");
