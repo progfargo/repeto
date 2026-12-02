@@ -751,6 +751,11 @@ fn setPendingMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
     pending_msg[@intFromEnum(tab)] = .{ .kind = kind, .text = msg };
 }
 
+/// Puts the status bar in front of the page's content (later children draw on top).
+fn raiseMsg(tab: Tab) void {
+    if (msg_boxes[@intFromEnum(tab)]) |b| lv.lv_obj_move_foreground(b);
+}
+
 fn flushPendingMsg(tab: Tab) void {
     const i = @intFromEnum(tab);
     if (pending_msg[i]) |m| {
@@ -890,6 +895,8 @@ fn dots(parent: ?*lv.lv_obj_t, record_date: i64, now: i64) void {
 
 fn renderToday() void {
     const a = beginTab(.today);
+    // The page is built after a pending message is shown: keep the bar on top.
+    defer raiseMsg(.today);
     const tab = tabObj(.today);
     const now = dbm.now();
 
@@ -946,6 +953,8 @@ fn renderMemo() void {
 
 fn renderMemoList() void {
     const a = beginTab(.memo);
+    // The page is built after a pending message is shown: keep the bar on top.
+    defer raiseMsg(.memo);
     const tab = tabObj(.memo);
 
     const total_all = db.memoCount("") catch return dbError(.memo);
@@ -1143,6 +1152,8 @@ fn formHeader(parent: ?*lv.lv_obj_t, title_text: [*:0]const u8, on_back: lv.lv_e
 
 fn renderMemoInsert() void {
     const a = beginTab(.memo);
+    // The page is built after a pending message is shown: keep the bar on top.
+    defer raiseMsg(.memo);
     const tab = tabObj(.memo);
 
     const h = formHeader(tab, "New Memo", onInsertBack);
@@ -1230,6 +1241,8 @@ fn renderHint() void {
 
 fn renderHintList() void {
     const a = beginTab(.hint);
+    // The page is built after a pending message is shown: keep the bar on top.
+    defer raiseMsg(.hint);
     const tab = tabObj(.hint);
 
     const list = db.hintList(a) catch return dbError(.hint);
@@ -1277,6 +1290,8 @@ fn onHintEdit(e: ?*lv.lv_event_t) callconv(.c) void {
 
 fn renderHintForm() void {
     const a = beginTab(.hint);
+    // The page is built after a pending message is shown: keep the bar on top.
+    defer raiseMsg(.hint);
     const tab = tabObj(.hint);
 
     var prefix: []const u8 = "";

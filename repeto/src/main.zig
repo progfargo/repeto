@@ -546,6 +546,14 @@ fn expectMsg(tab: ui.TabId, want: []const u8) !void {
         std.debug.print("test: FAIL, expected message '{s}', got '{s}'\n", .{ want, got });
         return error.TestFailed;
     }
+    // A shown status bar must be in front of the page's content.
+    if (ui.msgBar(tab)) |bar| {
+        const page = lv.lv_obj_get_parent(bar);
+        if (lv.lv_obj_get_index(bar) != @as(i32, @intCast(lv.lv_obj_get_child_count(page))) - 1) {
+            std.debug.print("test: FAIL, status bar '{s}' is behind the content\n", .{got});
+            return error.TestFailed;
+        }
+    }
 }
 
 fn expectCount(want: i64) !void {
