@@ -1,0 +1,12 @@
+# Zig derleme çıktıları ve önbelleği
+.zig-cache/
+zig-out/
+# build.zig.zon'daki bağımlılıklar (zig build yeniden indirir)
+zig-pkg/
+
+# Android
+repeto/android/.gradle/
+repeto/android/build/
+repeto/android/app/build/
+repeto/android/app/libs/
+repeto/android/local.properties

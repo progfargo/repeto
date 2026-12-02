@@ -1,0 +1,50 @@
+// Yerel kod (libmain.so, libSDL3.so) Zig ile derlenir: android/build_native.sh
+// Gradle sadece SDL'in Java tarafını derleyip .so dosyalarını APK'ya paketler.
+plugins {
+    id 'com.android.application'
+}
+
+// Release imzası: anahtar ve şifre depo dışında durur. Dosya yoksa release
+// APK imzasız üretilir; debug derleme bundan etkilenmez.
+def signingProps = new Properties()
+def signingFile = new File(System.getProperty("user.home"), ".config/repeto/signing/keystore.properties")
+if (signingFile.exists()) {
+    signingFile.withInputStream { signingProps.load(it) }
+}
+
+android {
+    namespace = "org.libsdl.app"   // SDL Java sınıflarının paketi
+    compileSdkVersion 35
+    defaultConfig {
+        applicationId "repeat.on.time"
+        minSdkVersion 24
+        targetSdkVersion 35
+        versionCode 1
+        versionName "0.1"
+    }
+    signingConfigs {
+        if (signingFile.exists()) {
+            release {
+                storeFile file(signingProps['storeFile'])
+                storePassword signingProps['storePassword']
+                keyAlias signingProps['keyAlias']
+                keyPassword signingProps['keyPassword']
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    sourceSets.main {
+        jniLibs.srcDir 'libs'
+    }
+    lint {
+        abortOnError = false
+    }
+}
