@@ -33,6 +33,11 @@ android {
         }
     }
     buildTypes {
+        // A separate test copy (repeat.on.time.debug) that installs next to
+        // the real app; it checks for reminders every minute, at any hour.
+        debug {
+            applicationIdSuffix ".debug"
+        }
         release {
             if (signingFile.exists()) {
                 signingConfig signingConfigs.release

@@ -34,14 +34,14 @@ bool repeto_android_open_url(const char * url)
 }
 
 /* src/main.zig */
-extern int repeto_next_reminder(const char * path, long long * id, char * text, size_t text_cap,
-                                char * url, size_t url_cap);
+extern int repeto_next_reminder(const char * path, bool any_hour, long long * id, char * text,
+                                size_t text_cap, char * url, size_t url_cap);
 
 /* ReminderReceiver.nextReminder: the next reminder as "id\0text\0link" bytes
  * (UTF-8; the Java side splits them), or null if none. The text is not passed
  * to NewStringUTF: it expects "modified UTF-8" and fails on emoji. */
 JNIEXPORT jbyteArray JNICALL Java_repeat_on_time_ReminderReceiver_nextReminder(JNIEnv * env, jclass cls,
-                                                                              jstring jpath)
+                                                                              jstring jpath, jboolean any_hour)
 {
     (void)cls;
     static char text[2048];
@@ -49,7 +49,7 @@ JNIEXPORT jbyteArray JNICALL Java_repeat_on_time_ReminderReceiver_nextReminder(J
     long long id = 0;
     const char * path = (*env)->GetStringUTFChars(env, jpath, NULL);
     if(path == NULL) return NULL;
-    int r = repeto_next_reminder(path, &id, text, sizeof(text), url, sizeof(url));
+    int r = repeto_next_reminder(path, any_hour, &id, text, sizeof(text), url, sizeof(url));
     (*env)->ReleaseStringUTFChars(env, jpath, path);
     if(r != 1) return NULL;
 
