@@ -1,16 +1,16 @@
-//! Memo metninin ekranda gösterimi için saf mantık (arayüzden bağımsız).
+//! Pure logic for displaying memo text on screen (UI-independent).
 
 const std = @import("std");
 const db = @import("db");
 
-/// Ekranda gösterilecek metin parçası.
+/// A piece of text to display on screen.
 pub const Seg = struct {
     text: []const u8,
-    /// Arama anahtarıyla eşleşen kısım
+    /// Part matching the search key
     find: bool = false,
-    /// "önek: " kısmı (varsayılan gizli)
+    /// The "prefix: " part (hidden by default)
     prefix: bool = false,
-    /// Link ise açılacak adres
+    /// URL to open if this is a link
     url: ?[]const u8 = null,
 };
 
@@ -18,12 +18,12 @@ pub const Seg = struct {
 pub const HintLine = struct {
     indent: []const u8,
     prefix: []const u8,
-    /// Önekten sonraki metin, baştaki ve sondaki boşluklar atılmış.
+    /// Text after the prefix, with leading and trailing whitespace trimmed.
     rest: []const u8,
 };
 
 fn isSpace(ch: u8) bool {
-    // RE2'deki \s: [\t\n\f\r ]
+    // \s in RE2: [\t\n\f\r ]
     return ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r' or ch == 0x0c;
 }
 
@@ -40,10 +40,10 @@ pub fn parseHintLine(line: []const u8) ?HintLine {
 
     if (i >= line.len or line[i] != ':') return null;
     i += 1;
-    // \s+ ve ardından en az bir karakter (.+)
+    // \s+ followed by at least one character (.+)
     const after = line[i..];
     if (after.len < 2 or !isSpace(after[0])) return null;
-    // '.' yeni satırla eşleşmez; satırlar zaten \n ile bölünmüş durumda.
+    // '.' doesn't match newline; lines are already split on \n.
     return .{
         .indent = indent,
         .prefix = prefix,
@@ -84,7 +84,7 @@ fn replaceAll(gpa: std.mem.Allocator, s: []const u8, needle: []const u8, with: [
     return out.toOwnedSlice(gpa);
 }
 
-/// {q} -> URL kodlanmış metin, {raw} -> metnin kendisi.
+/// {q} -> URL-encoded text, {raw} -> the text as is.
 pub fn resolveHref(gpa: std.mem.Allocator, template: []const u8, q: []const u8) ![]u8 {
     var esc: std.ArrayList(u8) = .empty;
     defer esc.deinit(gpa);
@@ -98,9 +98,9 @@ pub fn isSafeHref(href: []const u8) bool {
     return std.mem.startsWith(u8, href, "http://") or std.mem.startsWith(u8, href, "https://");
 }
 
-/// Anahtarla eşleşen yerleri `find` olarak işaretler.
-/// Büyük/küçük harf duyarsızlığı yalnızca ASCII harfler için geçerli
-/// (SQLite'ın LIKE araması da böyle çalışıyor).
+/// Marks the parts matching the key as `find`.
+/// Case-insensitivity applies to ASCII letters only
+/// (SQLite's LIKE search works the same way).
 fn appendHighlighted(gpa: std.mem.Allocator, out: *std.ArrayList(Seg), text: []const u8, key: []const u8, base: Seg) !void {
     if (text.len == 0) return;
     if (key.len == 0) {
@@ -134,9 +134,9 @@ fn appendHighlighted(gpa: std.mem.Allocator, out: *std.ArrayList(Seg), text: []c
     }
 }
 
-/// Memo metnini gösterim parçalarına böler.
-/// Dönen parçalar `body`'yi ve `gpa` ile ayrılan URL'leri gösterir;
-/// tek seferde serbest bırakmak için bir arena allocator verilmesi önerilir.
+/// Splits memo text into display segments.
+/// The returned segments point into `body` and into URLs allocated with `gpa`;
+/// passing an arena allocator is recommended so everything can be freed at once.
 pub fn buildSegments(gpa: std.mem.Allocator, body: []const u8, key: []const u8, hints: []const db.Hint) ![]Seg {
     var out: std.ArrayList(Seg) = .empty;
     errdefer out.deinit(gpa);
@@ -153,7 +153,7 @@ pub fn buildSegments(gpa: std.mem.Allocator, body: []const u8, key: []const u8, 
                     const href = try resolveHref(gpa, h.url_template, m.rest);
                     if (isSafeHref(href)) {
                         if (m.indent.len > 0) try out.append(gpa, .{ .text = m.indent });
-                        // "önek: " — önek memo metnindeki yazılışıyla gösterilir
+                        // "prefix: " — the prefix is shown as written in the memo text
                         try out.append(gpa, .{ .text = m.prefix, .prefix = true });
                         try out.append(gpa, .{ .text = ": ", .prefix = true });
                         try appendHighlighted(gpa, &out, m.rest, key, .{ .text = "", .url = href });
@@ -168,7 +168,27 @@ pub fn buildSegments(gpa: std.mem.Allocator, body: []const u8, key: []const u8, 
     return out.toOwnedSlice(gpa);
 }
 
-/// 1, 3, 7, 14 ve 30 günlük eşiklerden kaçının geçildiği.
+/// Text to show in the notification (prefixes removed) and the first link, if any.
+pub const Reminder = struct { text: []const u8, url: ?[]const u8 };
+
+pub fn reminderText(a: std.mem.Allocator, body: []const u8, hints: []const db.Hint) !Reminder {
+    const segs = try buildSegments(a, body, "", hints);
+    var out: std.ArrayList(u8) = .empty;
+    var url: ?[]const u8 = null;
+    for (segs) |s| {
+        if (s.prefix) continue;
+        try out.appendSlice(a, s.text);
+        if (url == null) url = s.url;
+    }
+    return .{ .text = out.items, .url = url };
+}
+
+/// Reminders are sent only during the day (local time 09:00–22:00).
+pub fn inReminderHours(hour: i32) bool {
+    return hour >= 9 and hour < 22;
+}
+
+/// How many of the 1, 3, 7, 14 and 30 day thresholds have passed.
 pub fn dotCount(record_date: i64, now: i64) usize {
     const days = @divTrunc(now - record_date, 86400);
     const thresholds = [_]i64{ 1, 3, 7, 14, 30 };
@@ -179,36 +199,36 @@ pub fn dotCount(record_date: i64, now: i64) usize {
     return n;
 }
 
-/// "dd.mm.yyyy" (yerel saat)
+/// "dd.mm.yyyy" (local time)
 pub fn formatDate(buf: []u8, t: i64) []const u8 {
     const d = db.localDate(t);
     return std.fmt.bufPrint(buf, "{d:0>2}.{d:0>2}.{d}", .{ d.day, d.month, d.year }) catch "";
 }
 
 // ---------------------------------------------------------------------------
-// Testler
+// Tests
 
 const testing = std.testing;
 
 test "parseHintLine" {
-    const m = parseHintLine("  wiki: Zig dili ").?;
+    const m = parseHintLine("  wiki: Zig language ").?;
     try testing.expectEqualStrings("  ", m.indent);
     try testing.expectEqualStrings("wiki", m.prefix);
-    try testing.expectEqualStrings("Zig dili", m.rest);
+    try testing.expectEqualStrings("Zig language", m.rest);
 
-    try testing.expect(parseHintLine("wiki:Zig") == null); // ':' sonrası boşluk şart
-    try testing.expect(parseHintLine("wiki: ") == null); // boşluktan sonra en az bir karakter
+    try testing.expect(parseHintLine("wiki:Zig") == null); // whitespace after ':' is required
+    try testing.expect(parseHintLine("wiki: ") == null); // at least one character after the whitespace
     try testing.expect(parseHintLine("1wiki: x") == null);
     try testing.expect(parseHintLine("wi ki: x") == null);
     try testing.expect(parseHintLine("https://x.com") == null);
     try testing.expectEqualStrings("a-b_1", parseHintLine("a-b_1: x").?.prefix);
 }
 
-test "resolveHref ve QueryEscape" {
+test "resolveHref and QueryEscape" {
     const gpa = testing.allocator;
-    const a = try resolveHref(gpa, "https://tr.wikipedia.org/w?search={q}", "çok güzel & iyi");
+    const a = try resolveHref(gpa, "https://en.wikipedia.org/w?search={q}", "café naïve & co");
     defer gpa.free(a);
-    try testing.expectEqualStrings("https://tr.wikipedia.org/w?search=%C3%A7ok+g%C3%BCzel+%26+iyi", a);
+    try testing.expectEqualStrings("https://en.wikipedia.org/w?search=caf%C3%A9+na%C3%AFve+%26+co", a);
 
     const b = try resolveHref(gpa, "{raw}", "https://ziglang.org");
     defer gpa.free(b);
@@ -217,7 +237,7 @@ test "resolveHref ve QueryEscape" {
     try testing.expect(!isSafeHref("javascript:alert(1)"));
 }
 
-test "buildSegments: link, önek, vurgu" {
+test "buildSegments: link, prefix, highlight" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -226,32 +246,44 @@ test "buildSegments: link, önek, vurgu" {
         .{ .id = 2, .prefix = "raw", .url_template = "{raw}", .exp = "" },
     };
 
-    const segs = try buildSegments(a, "Merhaba ZIG\nWIKI: zig dili\nraw: ftp://x", "zig", &hints);
-    // Satır 1: "Merhaba ", "ZIG"(find)
-    try testing.expectEqualStrings("Merhaba ", segs[0].text);
+    const segs = try buildSegments(a, "Hello ZIG\nWIKI: zig language\nraw: ftp://x", "zig", &hints);
+    // Line 1: "Hello ", "ZIG"(find)
+    try testing.expectEqualStrings("Hello ", segs[0].text);
     try testing.expect(segs[1].find);
     try testing.expectEqualStrings("\n", segs[2].text);
-    // Satır 2: önek (büyük harfli yazılış korunur) + link
+    // Line 2: prefix (uppercase spelling is kept) + link
     try testing.expect(segs[3].prefix);
     try testing.expectEqualStrings("WIKI", segs[3].text);
     try testing.expect(segs[4].prefix);
     try testing.expectEqualStrings("zig", segs[5].text);
     try testing.expect(segs[5].find);
-    try testing.expectEqualStrings("https://w/zig+dili", segs[5].url.?);
-    try testing.expectEqualStrings(" dili", segs[6].text);
-    try testing.expectEqualStrings("https://w/zig+dili", segs[6].url.?);
-    // Satır 3: güvenli olmayan adres -> düz metin
+    try testing.expectEqualStrings("https://w/zig+language", segs[5].url.?);
+    try testing.expectEqualStrings(" language", segs[6].text);
+    try testing.expectEqualStrings("https://w/zig+language", segs[6].url.?);
+    // Line 3: unsafe URL -> plain text
     try testing.expectEqualStrings("raw: ftp://x", segs[8].text);
     try testing.expect(segs[8].url == null);
     try testing.expectEqual(9, segs.len);
 }
 
-test "buildSegments: hint yoksa düz metin" {
+test "buildSegments: plain text without hints" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const segs = try buildSegments(arena.allocator(), "wiki: zig", "", &.{});
     try testing.expectEqual(1, segs.len);
     try testing.expectEqualStrings("wiki: zig", segs[0].text);
+}
+
+test "reminderText: prefix removed, first link taken" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const hints = [_]db.Hint{.{ .id = 1, .prefix = "wiki", .url_template = "https://w/{q}", .exp = "" }};
+    const r = try reminderText(arena.allocator(), "serendipity\nwiki: zig language", &hints);
+    try testing.expectEqualStrings("serendipity\nzig language", r.text);
+    try testing.expectEqualStrings("https://w/zig+language", r.url.?);
+    const r2 = try reminderText(arena.allocator(), "plain text", &hints);
+    try testing.expectEqualStrings("plain text", r2.text);
+    try testing.expect(r2.url == null);
 }
 
 test "dotCount" {

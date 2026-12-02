@@ -1,15 +1,15 @@
-/* LVGL ayarları. Burada olmayan her ayar lv_conf_internal.h'deki varsayılanı alır. */
+/* LVGL settings. Anything not set here takes its default from lv_conf_internal.h. */
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
 #define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_XRGB8888
 
-/* Bellek, string ve sprintf için C kütüphanesi kullanılır */
+/* Use the C library for memory, string and sprintf */
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
 #define LV_USE_STDLIB_STRING LV_STDLIB_CLIB
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
 
-/* TTF fontu çalışırken yüklemek için (Türkçe karakterler) */
+/* For loading the TTF font at runtime (non-ASCII characters) */
 #define LV_USE_TINY_TTF 1
 
 #define LV_USE_LOG 1

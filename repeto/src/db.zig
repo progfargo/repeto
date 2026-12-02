@@ -1,5 +1,5 @@
-//! Veri katmanı: SQLite üzerinde memo ve hint işlemleri.
-//! Tek kullanıcılı olduğu için userId sütunu yoktur.
+//! Data layer: memo and hint operations on SQLite.
+//! Single-user, so there is no userId column.
 
 const std = @import("std");
 const c = @import("c");
@@ -48,19 +48,19 @@ pub fn freeHints(gpa: std.mem.Allocator, list: []const Hint) void {
 pub const MemoInsertError = error{ Empty, LimitReached } || Error;
 pub const HintError = error{ Empty, InvalidPrefix, InvalidUrlTemplate, Duplicate, NotFound, NoChange } || Error;
 
-/// sqlite3_bind_text için "metni kopyala" işareti (C'deki SQLITE_TRANSIENT),
-/// src/sqlite_helpers.c'den.
+/// "Copy the text" marker for sqlite3_bind_text (SQLITE_TRANSIENT in C),
+/// from src/sqlite_helpers.c.
 extern fn repeto_sqlite_transient() c.sqlite3_destructor_type;
 
 // ---------------------------------------------------------------------------
-// Zaman
+// Time
 
-/// Şu anki zaman (unix saniye).
+/// Current time (unix seconds).
 pub fn now() i64 {
     return @intCast(c.time(null));
 }
 
-/// Verilen anın yerel saate göre gün başlangıcı (unix saniye).
+/// Start of the local day containing the given time (unix seconds).
 pub fn localDayStart(t: i64) i64 {
     var tt: c.time_t = @intCast(t);
     var tm: c.struct_tm = undefined;
@@ -74,7 +74,15 @@ pub fn localDayStart(t: i64) i64 {
 
 pub const Date = struct { day: u8, month: u8, year: i32 };
 
-/// Verilen anın yerel saate göre tarihi.
+/// Local hour of the given time (0–23).
+pub fn localHour(t: i64) i32 {
+    var tt: c.time_t = @intCast(t);
+    var tm: c.struct_tm = undefined;
+    _ = c.localtime_r(&tt, &tm);
+    return tm.tm_hour;
+}
+
+/// Local date of the given time.
 pub fn localDate(t: i64) Date {
     var tt: c.time_t = @intCast(t);
     var tm: c.struct_tm = undefined;
@@ -83,7 +91,7 @@ pub fn localDate(t: i64) Date {
 }
 
 // ---------------------------------------------------------------------------
-// Doğrulama
+// Validation
 
 /// ^[a-zA-Z][a-zA-Z0-9_-]*$
 pub fn isValidPrefix(s: []const u8) bool {
@@ -94,14 +102,14 @@ pub fn isValidPrefix(s: []const u8) bool {
     return true;
 }
 
-/// "{raw}" ya da http:// veya https:// ile başlamalı.
+/// Must be "{raw}" or start with http:// or https://.
 pub fn isValidUrlTemplate(s: []const u8) bool {
     return std.mem.eql(u8, s, "{raw}") or
         std.mem.startsWith(u8, s, "http://") or
         std.mem.startsWith(u8, s, "https://");
 }
 
-/// UTF-8 metni en fazla `max` karaktere (rune) kısaltır.
+/// Truncates UTF-8 text to at most `max` characters (runes).
 fn truncateRunes(s: []const u8, max: usize) []const u8 {
     var count: usize = 0;
     var i: usize = 0;
@@ -114,7 +122,7 @@ fn truncateRunes(s: []const u8, max: usize) []const u8 {
     return s;
 }
 
-/// Arama anahtarından % ve ? karakterlerini atar.
+/// Strips % and ? characters from the search key.
 fn cleanKey(buf: []u8, key: []const u8) []const u8 {
     var n: usize = 0;
     for (key) |ch| {
@@ -127,7 +135,7 @@ fn cleanKey(buf: []u8, key: []const u8) []const u8 {
 }
 
 // ---------------------------------------------------------------------------
-// Veritabanı
+// Database
 
 pub const Db = struct {
     handle: *c.sqlite3,
@@ -141,12 +149,14 @@ pub const Db = struct {
         var db: Db = .{ .handle = h.? };
         errdefer db.close();
         try db.exec("PRAGMA foreign_keys = ON");
+        // The reminder opens the same file in a separate process: wait a bit if it is locked.
+        try db.exec("PRAGMA busy_timeout = 3000");
         try db.initSchema();
         return db;
     }
 
-    /// Kapatılmamış (finalize edilmemiş) sorgu kalırsa sqlite3_close
-    /// SQLITE_BUSY döner; debug derlemede bu bir hata olarak yakalanır.
+    /// If an unfinalized statement remains, sqlite3_close returns
+    /// SQLITE_BUSY; debug builds catch this as an error.
     pub fn close(db: *Db) void {
         const rc = c.sqlite3_close(db.handle);
         std.debug.assert(rc == c.SQLITE_OK);
@@ -161,9 +171,17 @@ pub const Db = struct {
             \\CREATE TABLE IF NOT EXISTS memo (
             \\    memoId INTEGER PRIMARY KEY,
             \\    recordDate INTEGER NOT NULL,
-            \\    body TEXT NOT NULL
+            \\    body TEXT NOT NULL,
+            \\    remindedDay INTEGER NOT NULL DEFAULT 0
             \\)
         );
+        // Old databases: the remindedDay column was added later.
+        {
+            var st = try Stmt.prepare(db, "select count(*) from pragma_table_info('memo') where name = 'remindedDay'");
+            defer st.finalize();
+            _ = try st.step();
+            if (st.int(0) == 0) try db.exec("ALTER TABLE memo ADD COLUMN remindedDay INTEGER NOT NULL DEFAULT 0");
+        }
         try db.exec(
             \\CREATE TABLE IF NOT EXISTS hint (
             \\    hintId INTEGER PRIMARY KEY,
@@ -174,9 +192,9 @@ pub const Db = struct {
         );
     }
 
-    /// İlk açılışta hazır hint'leri ekler.
-    /// Veritabanının user_version değeri 0 ise çalışır ve 1 yapar; kullanıcı
-    /// bu hint'leri silerse tekrar eklenmez.
+    /// Adds the default hints on first launch.
+    /// Runs only if the database's user_version is 0 and sets it to 1; if the
+    /// user deletes these hints they are not added again.
     pub fn seedDefaults(db: *Db) Error!void {
         var st = try Stmt.prepare(db, "PRAGMA user_version");
         defer st.finalize();
@@ -196,12 +214,12 @@ pub const Db = struct {
 
     // --- memo --------------------------------------------------------------
 
-    /// Metin 250 karakterden uzunsa kısaltılır.
+    /// Text longer than 250 characters is truncated.
     pub fn memoInsert(db: *Db, body: []const u8) MemoInsertError!void {
         return db.memoInsertAt(body, localDayStart(now()));
     }
 
-    /// Testler için: kayıt tarihini dışarıdan alır.
+    /// For tests: takes the record date as a parameter.
     pub fn memoInsertAt(db: *Db, body: []const u8, record_date: i64) MemoInsertError!void {
         if (body.len == 0) return error.Empty;
         if (try db.memoCount("") >= memo_max_count) return error.LimitReached;
@@ -213,7 +231,7 @@ pub const Db = struct {
         try st.done();
     }
 
-    /// Kayıt yoksa false döner.
+    /// Returns false if the record does not exist.
     pub fn memoDelete(db: *Db, id: i64) Error!bool {
         var st = try Stmt.prepare(db, "delete from memo where memoId = ?");
         defer st.finalize();
@@ -240,7 +258,7 @@ pub const Db = struct {
         return st.int(0);
     }
 
-    /// pageNo 1'den başlar.
+    /// page_no starts at 1.
     pub fn memoPage(db: *Db, gpa: std.mem.Allocator, key: []const u8, page_no: i64) ![]Memo {
         var key_buf: [256]u8 = undefined;
         const k = cleanKey(&key_buf, key);
@@ -257,7 +275,7 @@ pub const Db = struct {
         return st.memoList(gpa);
     }
 
-    /// 1, 3, 7, 14 ve 30 gün önce eklenen memolar.
+    /// Memos added 1, 3, 7, 14 and 30 days ago.
     pub fn memoToday(db: *Db, gpa: std.mem.Allocator, t: i64) ![]Memo {
         const today = localDayStart(t);
         var st = try Stmt.prepare(db,
@@ -271,7 +289,44 @@ pub const Db = struct {
         return st.memoList(gpa);
     }
 
-    /// 31 günden eski memoları siler.
+    /// Memo reviewed (tapped) in Today: no longer reminded today.
+    pub fn memoMarkReviewed(db: *Db, id: i64, t: i64) Error!void {
+        var st = try Stmt.prepare(db, "update memo set remindedDay = ? where memoId = ?");
+        defer st.finalize();
+        try st.bindInt(1, localDayStart(t));
+        try st.bindInt(2, id);
+        try st.done();
+    }
+
+    /// First memo due for review today that has not been reminded yet and not
+    /// reviewed in Today. If found, it is marked as reminded today.
+    pub fn memoNextReminder(db: *Db, gpa: std.mem.Allocator, t: i64) !?Memo {
+        const today = localDayStart(t);
+        try db.exec("BEGIN IMMEDIATE");
+        errdefer db.exec("ROLLBACK") catch {};
+        const m = blk: {
+            var st = try Stmt.prepare(db,
+                \\select memoId, recordDate, body from memo
+                \\where recordDate in (?, ?, ?, ?, ?) and remindedDay != ?
+                \\order by recordDate asc, memoId asc
+                \\limit 1
+            );
+            defer st.finalize();
+            const offsets = [_]i64{ 1, 3, 7, 14, 30 };
+            for (offsets, 1..) |n, i| try st.bindInt(@intCast(i), today - n * day);
+            try st.bindInt(6, today);
+            if (!try st.step()) break :blk null;
+            break :blk try st.memo(gpa);
+        };
+        if (m) |mm| {
+            errdefer freeMemo(gpa, mm);
+            try db.memoMarkReviewed(mm.id, t);
+        }
+        try db.exec("COMMIT");
+        return m;
+    }
+
+    /// Deletes memos older than 31 days.
     pub fn memoDeleteExpired(db: *Db, t: i64) Error!void {
         var st = try Stmt.prepare(db, "delete from memo where recordDate < ?");
         defer st.finalize();
@@ -281,7 +336,7 @@ pub const Db = struct {
 
     // --- hint --------------------------------------------------------------
 
-    /// Prefix sırasıyla.
+    /// Ordered by prefix.
     pub fn hintList(db: *Db, gpa: std.mem.Allocator) ![]Hint {
         var st = try Stmt.prepare(db, "select hintId, prefix, urlTemplate, exp from hint order by prefix");
         defer st.finalize();
@@ -343,7 +398,7 @@ pub const Db = struct {
         if (c.sqlite3_changes(db.handle) == 0) return error.NoChange;
     }
 
-    /// Kayıt yoksa false döner.
+    /// Returns false if the record does not exist.
     pub fn hintDelete(db: *Db, id: i64) Error!bool {
         var st = try Stmt.prepare(db, "delete from hint where hintId = ?");
         defer st.finalize();
@@ -365,7 +420,7 @@ pub const Db = struct {
     }
 };
 
-/// sqlite3_stmt için ince sarmalayıcı.
+/// Thin wrapper around sqlite3_stmt.
 const Stmt = struct {
     db: *Db,
     handle: *c.sqlite3_stmt,
@@ -390,7 +445,7 @@ const Stmt = struct {
             return error.SqliteError;
     }
 
-    /// Satır varsa true, bittiyse false.
+    /// True if a row is available, false when done.
     fn step(st: *Stmt) Error!bool {
         return switch (c.sqlite3_step(st.handle)) {
             c.SQLITE_ROW => true,
@@ -446,8 +501,8 @@ const Stmt = struct {
 
 
 // ---------------------------------------------------------------------------
-// Testler (zig build test)
-// testing.allocator sızıntı yakalar: serbest bırakılmayan her bellek testi düşürür.
+// Tests (zig build test)
+// testing.allocator detects leaks: any memory not freed fails the test.
 
 const testing = std.testing;
 
@@ -455,15 +510,15 @@ fn testDb() !Db {
     return Db.open(":memory:");
 }
 
-test "memo ekleme, boş metin, 250 karakter kısaltma" {
+test "memo insert, empty text, 250-character truncation" {
     const gpa = testing.allocator;
     var db = try testDb();
     defer db.close();
 
     try testing.expectError(error.Empty, db.memoInsert(""));
 
-    var long: [600]u8 = undefined; // 300 karakter "ğ", 600 bayt
-    for (0..300) |i| @memcpy(long[i * 2 ..][0..2], "ğ");
+    var long: [600]u8 = undefined; // 300 characters "é", 600 bytes
+    for (0..300) |i| @memcpy(long[i * 2 ..][0..2], "é");
     try db.memoInsert(&long);
     const list = try db.memoPage(gpa, "", 1);
     defer freeMemos(gpa, list);
@@ -472,16 +527,16 @@ test "memo ekleme, boş metin, 250 karakter kısaltma" {
     try testing.expectEqual(localDayStart(now()), list[0].record_date);
 }
 
-test "memo sınırı 1000" {
+test "memo limit 1000" {
     var db = try testDb();
     defer db.close();
     try db.exec("BEGIN");
     for (0..memo_max_count) |_| try db.memoInsertAt("x", 0);
     try db.exec("COMMIT");
-    try testing.expectError(error.LimitReached, db.memoInsert("bir tane daha"));
+    try testing.expectError(error.LimitReached, db.memoInsert("one more"));
 }
 
-test "memo arama, sayfalama, sıralama" {
+test "memo search, paging, ordering" {
     const gpa = testing.allocator;
     var db = try testDb();
     defer db.close();
@@ -490,11 +545,11 @@ test "memo arama, sayfalama, sıralama" {
         var buf: [32]u8 = undefined;
         try db.memoInsertAt(try std.fmt.bufPrint(&buf, "memo {d}", .{i}), @intCast(i * day));
     }
-    try db.memoInsertAt("elma armut", 0);
+    try db.memoInsertAt("apple pear", 0);
 
     try testing.expectEqual(36, try db.memoCount(""));
-    try testing.expectEqual(1, try db.memoCount("ARMUT")); // ASCII için büyük/küçük harf duyarsız
-    try testing.expectEqual(36, try db.memoCount("%")); // % atılır, hepsi eşleşir
+    try testing.expectEqual(1, try db.memoCount("PEAR")); // case-insensitive for ASCII
+    try testing.expectEqual(36, try db.memoCount("%")); // % is stripped, everything matches
 
     const p1 = try db.memoPage(gpa, "", 1);
     defer freeMemos(gpa, p1);
@@ -502,25 +557,25 @@ test "memo arama, sayfalama, sıralama" {
     defer freeMemos(gpa, p2);
     try testing.expectEqual(30, p1.len);
     try testing.expectEqual(6, p2.len);
-    try testing.expectEqualStrings("memo 34", p1[0].body); // en yeni önce
+    try testing.expectEqualStrings("memo 34", p1[0].body); // newest first
 }
 
-test "memo silme ve getirme" {
+test "memo delete and get" {
     const gpa = testing.allocator;
     var db = try testDb();
     defer db.close();
 
-    try db.memoInsert("silinecek");
+    try db.memoInsert("to delete");
     const id = c.sqlite3_last_insert_rowid(db.handle);
     const m = (try db.memoGet(gpa, id)).?;
     defer freeMemo(gpa, m);
-    try testing.expectEqualStrings("silinecek", m.body);
+    try testing.expectEqualStrings("to delete", m.body);
     try testing.expect(try db.memoDelete(id));
     try testing.expect(!try db.memoDelete(id));
     try testing.expect((try db.memoGet(gpa, id)) == null);
 }
 
-test "bugün listesi 1-3-7-14-30 gün" {
+test "today list 1-3-7-14-30 days" {
     const gpa = testing.allocator;
     var db = try testDb();
     defer db.close();
@@ -535,32 +590,69 @@ test "bugün listesi 1-3-7-14-30 gün" {
     const list = try db.memoToday(gpa, t);
     defer freeMemos(gpa, list);
     try testing.expectEqual(5, list.len);
-    const expected = [_][]const u8{ "30", "14", "7", "3", "1" }; // eskiden yeniye
+    const expected = [_][]const u8{ "30", "14", "7", "3", "1" }; // oldest to newest
     for (expected, list) |e, m| try testing.expectEqualStrings(e, m.body);
 }
 
-test "31 günü geçen memolar silinir" {
+test "reminder: once a day, reviewed card is skipped" {
+    const gpa = testing.allocator;
     var db = try testDb();
     defer db.close();
     const t = now();
-    try db.memoInsertAt("eski", t - 32 * day);
-    try db.memoInsertAt("yeni", t - 30 * day);
+    const today = localDayStart(t);
+    try db.memoInsertAt("one", today - 1 * day);
+    try db.memoInsertAt("three", today - 3 * day);
+    try db.memoInsertAt("two", today - 2 * day); // not a review day today
+
+    // A card tapped in Today is not reminded.
+    const list = try db.memoToday(gpa, t);
+    defer freeMemos(gpa, list);
+    try testing.expectEqualStrings("three", list[0].body);
+    try db.memoMarkReviewed(list[0].id, t);
+
+    const m = (try db.memoNextReminder(gpa, t)).?;
+    defer freeMemo(gpa, m);
+    try testing.expectEqualStrings("one", m.body);
+    try testing.expectEqual(null, try db.memoNextReminder(gpa, t));
+
+    // Two days later "one" (day 3) is due again.
+    const m2 = (try db.memoNextReminder(gpa, t + 2 * day)).?;
+    defer freeMemo(gpa, m2);
+    try testing.expectEqualStrings("one", m2.body);
+}
+
+test "remindedDay column is added to old database" {
+    var db = try testDb();
+    defer db.close();
+    try db.exec("DROP TABLE memo");
+    try db.exec("CREATE TABLE memo (memoId INTEGER PRIMARY KEY, recordDate INTEGER NOT NULL, body TEXT NOT NULL)");
+    try db.exec("INSERT INTO memo(recordDate, body) VALUES (0, 'old')");
+    try db.initSchema();
+    try db.memoMarkReviewed(1, now());
+}
+
+test "memos older than 31 days are deleted" {
+    var db = try testDb();
+    defer db.close();
+    const t = now();
+    try db.memoInsertAt("old", t - 32 * day);
+    try db.memoInsertAt("new", t - 30 * day);
     try db.memoDeleteExpired(t);
     try testing.expectEqual(1, try db.memoCount(""));
 }
 
-test "hint doğrulama" {
+test "hint validation" {
     try testing.expect(isValidPrefix("wiki"));
     try testing.expect(isValidPrefix("a_b-1"));
     try testing.expect(!isValidPrefix("1abc"));
     try testing.expect(!isValidPrefix("a b"));
     try testing.expect(!isValidPrefix(""));
     try testing.expect(isValidUrlTemplate("{raw}"));
-    try testing.expect(isValidUrlTemplate("https://tr.wikipedia.org/wiki/{q}"));
+    try testing.expect(isValidUrlTemplate("https://en.wikipedia.org/wiki/{q}"));
     try testing.expect(!isValidUrlTemplate("ftp://x"));
 }
 
-test "hint ekleme, tekrar, güncelleme, silme" {
+test "hint insert, duplicate, update, delete" {
     const gpa = testing.allocator;
     var db = try testDb();
     defer db.close();
@@ -569,29 +661,29 @@ test "hint ekleme, tekrar, güncelleme, silme" {
     try testing.expectError(error.InvalidPrefix, db.hintInsert("1x", "{raw}", ""));
     try testing.expectError(error.InvalidUrlTemplate, db.hintInsert("x", "ftp://", ""));
 
-    try db.hintInsert("wiki", "https://tr.wikipedia.org/wiki/{q}", "Vikipedi");
-    try db.hintInsert("ara", "https://duckduckgo.com/?q={q}", "");
+    try db.hintInsert("wiki", "https://en.wikipedia.org/wiki/{q}", "Wikipedia");
+    try db.hintInsert("search", "https://duckduckgo.com/?q={q}", "");
     try testing.expectError(error.Duplicate, db.hintInsert("wiki", "{raw}", ""));
 
     const list = try db.hintList(gpa);
     defer freeHints(gpa, list);
     try testing.expectEqual(2, list.len);
-    try testing.expectEqualStrings("ara", list[0].prefix); // prefix sırasıyla
+    try testing.expectEqualStrings("search", list[0].prefix); // ordered by prefix
 
     const id = list[1].id;
-    try testing.expectError(error.NoChange, db.hintUpdate(id, "wiki", "https://tr.wikipedia.org/wiki/{q}", "Vikipedi"));
-    try testing.expectError(error.Duplicate, db.hintUpdate(id, "ara", "{raw}", ""));
-    try db.hintUpdate(id, "vp", "https://tr.wikipedia.org/wiki/{q}", "Vikipedi");
+    try testing.expectError(error.NoChange, db.hintUpdate(id, "wiki", "https://en.wikipedia.org/wiki/{q}", "Wikipedia"));
+    try testing.expectError(error.Duplicate, db.hintUpdate(id, "search", "{raw}", ""));
+    try db.hintUpdate(id, "wp", "https://en.wikipedia.org/wiki/{q}", "Wikipedia");
     const h = (try db.hintGet(gpa, id)).?;
     defer freeHint(gpa, h);
-    try testing.expectEqualStrings("vp", h.prefix);
+    try testing.expectEqualStrings("wp", h.prefix);
     try testing.expectError(error.NotFound, db.hintUpdate(999, "x", "{raw}", ""));
 
     try testing.expect(try db.hintDelete(id));
     try testing.expect(!try db.hintDelete(id));
 }
 
-test "hazır hint'ler yalnızca ilk açılışta eklenir" {
+test "default hints are added only on first launch" {
     const gpa = testing.allocator;
     var db = try testDb();
     defer db.close();
@@ -603,15 +695,15 @@ test "hazır hint'ler yalnızca ilk açılışta eklenir" {
     try testing.expectEqualStrings("Look up a word's definition on Google.", list[0].exp);
 
     _ = try db.hintDelete(list[0].id);
-    try db.seedDefaults(); // ikinci kez: eklenmemeli
+    try db.seedDefaults(); // second time: must not add
     const list2 = try db.hintList(gpa);
     defer freeHints(gpa, list2);
     try testing.expectEqual(1, list2.len);
 }
 
-// --- Bellek hatası yolları ---------------------------------------------------
-// checkAllAllocationFailures, fonksiyonu önce normal çalıştırır; sonra her
-// bellek ayırmayı sırayla başarısız yapar. Hata yolunda sızıntı varsa test düşer.
+// --- Allocation failure paths -------------------------------------------------
+// checkAllAllocationFailures first runs the function normally, then makes each
+// allocation fail in turn. A leak on an error path fails the test.
 
 fn readAllForAllocFailure(gpa: std.mem.Allocator, db: *Db) !void {
     const page = try db.memoPage(gpa, "", 1);
@@ -624,24 +716,24 @@ fn readAllForAllocFailure(gpa: std.mem.Allocator, db: *Db) !void {
     if (try db.memoGet(gpa, page[0].id)) |m| freeMemo(gpa, m);
 }
 
-test "bellek ayırma hatalarında sızıntı yok" {
+test "no leaks on allocation failures" {
     var db = try testDb();
     defer db.close();
     const today = localDayStart(now());
-    for (0..5) |i| try db.memoInsertAt("bugünün memosu", today - @as(i64, if (i % 2 == 0) 1 else 3) * day);
+    for (0..5) |i| try db.memoInsertAt("today's memo", today - @as(i64, if (i % 2 == 0) 1 else 3) * day);
     try db.hintInsert("a", "{raw}", "x");
     try db.hintInsert("b", "https://b/{q}", "y");
     try db.hintInsert("c", "https://c/{q}", "z");
     try testing.checkAllAllocationFailures(testing.allocator, readAllForAllocFailure, .{&db});
 }
 
-// --- SQLite tarafı ------------------------------------------------------------
+// --- SQLite side ---------------------------------------------------------------
 
-test "SQLite belleği kapanınca geri veriliyor" {
+test "SQLite memory is released on close" {
     const before = c.sqlite3_memory_used();
     {
         var db = try testDb();
-        defer db.close(); // kapatılmamış sorgu varsa burada assert düşer
+        defer db.close(); // the assert fires here if a statement was left unfinalized
         for (0..200) |_| try db.memoInsert("x");
         _ = try db.memoCount("");
         const list = try db.memoPage(testing.allocator, "x", 1);

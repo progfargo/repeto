@@ -1,39 +1,40 @@
-//! Platform katmanı: SDL3 penceresi, LVGL ekran sürücüsü, fare/klavye girişi,
-//! veritabanını açma ve test modu. Ekranlar src/ui.zig'de.
+//! Platform layer: SDL3 window, LVGL display driver, mouse/keyboard input,
+//! opening the database and test mode. Screens live in src/ui.zig.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const sdl = @import("sdl3");
 const lv = @import("lvgl");
 const dbm = @import("db");
+const textm = @import("text");
 const ui = @import("ui");
 
-/// 1x ölçekte varsayılan pencere boyutu (telefon oranı)
+/// Default window size at 1x scale (phone aspect ratio)
 const base_w = 480;
 const base_h = 800;
 
 var window: ?*sdl.SDL_Window = null;
 var renderer: ?*sdl.SDL_Renderer = null;
 var texture: ?*sdl.SDL_Texture = null;
-/// LVGL'nin çizdiği tampon; boyutu pencerenin piksel boyutuna eşit.
+/// Buffer LVGL draws into; same size as the window in pixels.
 var frame: []u32 = &.{};
 var frame_w: i32 = 0;
 var frame_h: i32 = 0;
 var display: ?*lv.lv_display_t = null;
 var gpa: std.mem.Allocator = undefined;
-/// Pencere koordinatı -> piksel çarpanı (HiDPI'da > 1)
+/// Window coordinate -> pixel factor (> 1 on HiDPI)
 var pixel_density: f32 = 1.0;
-/// Arayüz ölçeği (REPETO_SCALE ile değiştirilebilir)
+/// UI scale (can be overridden with REPETO_SCALE)
 var scale_override: ?f32 = null;
 
-// Fare durumu (pointer indev bunu okur)
+// Mouse state (read by the pointer indev)
 var mouse_x: i32 = 0;
 var mouse_y: i32 = 0;
 var mouse_down = false;
 var pointer: ?*lv.lv_indev_t = null;
 
-// Klavye kuyruğu (keypad indev bunu okur). Her eleman: UTF-8 baytları
-// little-endian olarak u32'ye paketlenmiş karakter ya da LV_KEY_* kontrol tuşu.
+// Keyboard queue (read by the keypad indev). Each item is either a character whose
+// UTF-8 bytes are packed little-endian into a u32, or an LV_KEY_* control key.
 var key_queue: [64]u32 = undefined;
 var key_count: usize = 0;
 var key_release_pending = false;
@@ -46,15 +47,15 @@ const is_android = builtin.abi.isAndroid();
 // src/lv_helpers.c
 extern fn repeto_is_textarea(obj: ?*const lv.lv_obj_t) bool;
 
-/// Günlük mesajı: masaüstünde stderr'e, Android'de logcat'e gider.
+/// Log message: goes to stderr on desktop, logcat on Android.
 fn log(comptime fmt: []const u8, args: anytype) void {
     var buf: [512]u8 = undefined;
     const s = std.mem.printSentinel(&buf, fmt, args, 0) catch return;
     sdl.SDL_Log("repeto: %s", s.ptr);
 }
 
-/// Odak bir metin kutusuna geçince yazı girişini (telefonda ekran klavyesini)
-/// açar, başka bir nesneye geçince kapatır.
+/// Starts text input (the on-screen keyboard on phones) when focus moves to a
+/// text area, and stops it when focus moves elsewhere.
 fn onFocusChanged(g: ?*lv.lv_group_t) callconv(.c) void {
     if (repeto_is_textarea(lv.lv_group_get_focused(g))) {
         _ = sdl.SDL_StartTextInput(window);
@@ -63,7 +64,7 @@ fn onFocusChanged(g: ?*lv.lv_group_t) callconv(.c) void {
     }
 }
 
-/// Sistem çubukları (durum çubuğu, gezinme çubuğu, çentik) için iç boşluk.
+/// Padding for system bars (status bar, navigation bar, notch).
 fn syncSafeArea() void {
     var r: sdl.SDL_Rect = undefined;
     if (!sdl.SDL_GetWindowSafeArea(window, &r)) return;
@@ -79,14 +80,14 @@ fn syncSafeArea() void {
     );
 }
 
-// Android'de SDL'in Java tarafı (SDLActivity) uygulamayı SDL_main ile başlatır.
+// On Android, SDL's Java side (SDLActivity) starts the app via SDL_main.
 comptime {
     if (is_android) @export(&sdlMain, .{ .name = "SDL_main" });
 }
 
 fn sdlMain(_: c_int, _: [*c][*c]u8) callconv(.c) c_int {
     appMain() catch |err| {
-        log("hata: {s}", .{@errorName(err)});
+        log("error: {s}", .{@errorName(err)});
         return 1;
     };
     return 0;
@@ -107,7 +108,7 @@ fn flushCb(disp: ?*lv.lv_display_t, area: [*c]const lv.lv_area_t, px: [*c]u8) ca
     lv.lv_display_flush_ready(disp);
 }
 
-/// Çizim tamponundaki son kareyi pencereye basar.
+/// Presents the last frame in the draw buffer to the window.
 fn present() void {
     _ = sdl.SDL_UpdateTexture(texture, null, frame.ptr, frame_w * 4);
     _ = sdl.SDL_RenderClear(renderer);
@@ -143,7 +144,7 @@ fn pushKey(key: u32) void {
     }
 }
 
-/// UTF-8 metni karakter karakter kuyruğa ekler.
+/// Queues UTF-8 text one character at a time.
 fn pushText(s: []const u8) void {
     var i: usize = 0;
     while (i < s.len) {
@@ -158,17 +159,17 @@ fn pushText(s: []const u8) void {
 
 fn flushKeys() void {
     while (key_count > 0) {
-        lv.lv_indev_read(keypad); // basma
-        lv.lv_indev_read(keypad); // bırakma
+        lv.lv_indev_read(keypad); // press
+        lv.lv_indev_read(keypad); // release
     }
 }
 
-/// Uzun metinleri kuyruk taşmadan parça parça gönderir.
+/// Sends long text in chunks so the queue does not overflow.
 fn typeText(s: []const u8) void {
     var i: usize = 0;
     while (i < s.len) {
         var end = @min(i + 32, s.len);
-        while (end < s.len and (s[end] & 0xC0) == 0x80) end += 1; // UTF-8 karakterini bölme
+        while (end < s.len and (s[end] & 0xC0) == 0x80) end += 1; // do not split a UTF-8 character
         pushText(s[i..end]);
         flushKeys();
         i = end;
@@ -191,8 +192,8 @@ fn ctrlKey(key: sdl.SDL_Keycode) ?u32 {
     };
 }
 
-/// Çizim tamponunu, SDL dokusunu ve LVGL çözünürlüğünü pencerenin piksel
-/// boyutuna göre ayarlar.
+/// Sizes the draw buffer, SDL texture and LVGL resolution to the window's
+/// pixel size.
 fn resizeDisplay(w: i32, h: i32) !void {
     if (w == frame_w and h == frame_h) return;
     const new_frame = try gpa.alloc(u32, @intCast(w * h));
@@ -213,7 +214,7 @@ fn resizeDisplay(w: i32, h: i32) !void {
     if (old.len > 0) gpa.free(old);
 }
 
-/// Pencerenin piksel boyutunu okuyup ekranı ona göre ayarlar.
+/// Reads the window's pixel size and resizes the display to match.
 fn syncWindowSize() !void {
     var w: c_int = 0;
     var h: c_int = 0;
@@ -223,7 +224,7 @@ fn syncWindowSize() !void {
     try resizeDisplay(w, h);
 }
 
-/// Arayüz ölçeği: ekranın DPI ölçeği (piksel yoğunluğu x içerik ölçeği).
+/// UI scale: the display's DPI scale (pixel density x content scale).
 fn uiScale() f32 {
     if (scale_override) |s| return s;
     const s = sdl.SDL_GetWindowDisplayScale(window);
@@ -231,12 +232,12 @@ fn uiScale() f32 {
 }
 
 fn applyScale(s: f32) !void {
-    // Temanın kendi ölçüleri (LV_DPX) ekran DPI'ına göre hesaplanır.
+    // The theme's own sizes (LV_DPX) are computed from the display DPI.
     lv.lv_display_set_dpi(display, @intFromFloat(@round(130.0 * s)));
     try ui.setScale(s);
 }
 
-/// Bir SDL olayını LVGL'ye iletir (ana döngü ve test modu kullanır).
+/// Forwards an SDL event to LVGL (used by the main loop and test mode).
 fn handleEvent(ev: *const sdl.SDL_Event) !void {
     switch (ev.type) {
         sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => {
@@ -244,10 +245,10 @@ fn handleEvent(ev: *const sdl.SDL_Event) !void {
             syncSafeArea();
         },
         sdl.SDL_EVENT_WINDOW_SAFE_AREA_CHANGED => syncSafeArea(),
-        // Android'de uygulama arka plandan dönünce pencere yüzeyi boş gelir;
-        // LVGL değişiklik olmadığı için yeniden çizmez, son kare tekrar basılır.
+        // On Android the window surface is blank when returning from background;
+        // LVGL won't redraw since nothing changed, so present the last frame again.
         sdl.SDL_EVENT_WINDOW_EXPOSED, sdl.SDL_EVENT_WINDOW_RESTORED, sdl.SDL_EVENT_WINDOW_SHOWN, sdl.SDL_EVENT_DID_ENTER_FOREGROUND, sdl.SDL_EVENT_RENDER_TARGETS_RESET => present(),
-        // GL bağlamı kaybolduysa dokular da gitmiştir
+        // If the GL context was lost, textures are gone too
         sdl.SDL_EVENT_RENDER_DEVICE_RESET => {
             texture = sdl.SDL_CreateTexture(renderer, sdl.SDL_PIXELFORMAT_ARGB8888, sdl.SDL_TEXTUREACCESS_STREAMING, frame_w, frame_h) orelse fail("SDL_CreateTexture");
             present();
@@ -256,8 +257,8 @@ fn handleEvent(ev: *const sdl.SDL_Event) !void {
             try syncWindowSize();
             try applyScale(uiScale());
         },
-        // Fare olayları anında LVGL'ye okutulur; böylece iki LVGL
-        // döngüsü arasında olup biten hızlı tıklamalar kaybolmaz.
+        // Mouse events are read by LVGL immediately so that quick clicks
+        // between two LVGL loop iterations are not lost.
         sdl.SDL_EVENT_MOUSE_MOTION => {
             mouse_x = @intFromFloat(ev.motion.x * pixel_density);
             mouse_y = @intFromFloat(ev.motion.y * pixel_density);
@@ -270,8 +271,8 @@ fn handleEvent(ev: *const sdl.SDL_Event) !void {
             lv.lv_indev_read(pointer);
         },
         sdl.SDL_EVENT_MOUSE_WHEEL => {
-            // İmlecin altındaki, gerçekten kaydırılabilen ilk nesneyi kaydır
-            // (en içteki nesne genelde bir yazı ya da karttır).
+            // Scroll the first object under the cursor that can actually scroll
+            // (the innermost object is usually a label or a card).
             const dy: i32 = @intFromFloat(ev.wheel.y * 40 * uiScale());
             var p: lv.lv_point_t = .{ .x = mouse_x, .y = mouse_y };
             var obj = lv.lv_indev_search_obj(lv.lv_screen_active(), &p);
@@ -287,8 +288,8 @@ fn handleEvent(ev: *const sdl.SDL_Event) !void {
             flushKeys();
         },
         sdl.SDL_EVENT_KEY_DOWN => {
-            // Android geri tuşu: önce uygulama içinde geri git; gidilecek
-            // yer yoksa Android'in varsayılan davranışı (uygulamadan çıkış).
+            // Android back button: first go back within the app; if there is
+            // nowhere to go, use Android's default behavior (exit the app).
             if (ev.key.key == sdl.SDLK_AC_BACK) {
                 if (!ui.back() and is_android) sdl.SDL_SendAndroidBackButton();
                 return;
@@ -307,14 +308,14 @@ pub fn main() !void {
 }
 
 fn appMain() !void {
-    // Zig tarafındaki tüm bellek bu allocator'dan geçer; kapanışta
-    // serbest bırakılmamış bellek varsa yeri raporlanır.
+    // All Zig-side memory goes through this allocator; on shutdown any
+    // unfreed memory is reported with its location.
     var debug_alloc: std.heap.DebugAllocator(.{}) = .init;
-    defer if (debug_alloc.deinit() == .leak) std.debug.print("UYARI: bellek sızıntısı bulundu (yukarıdaki rapora bakın)\n", .{});
+    defer if (debug_alloc.deinit() == .leak) std.debug.print("WARNING: memory leak found (see report above)\n", .{});
     gpa = debug_alloc.allocator();
     defer if (frame.len > 0) gpa.free(frame);
 
-    // Android geri tuşunu biz yönetiriz (formdan listeye dönüş vb.)
+    // We handle the Android back button ourselves (form back to list, etc.)
     _ = sdl.SDL_SetHint(sdl.SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
     if (!sdl.SDL_Init(sdl.SDL_INIT_VIDEO)) fail("SDL_Init");
     defer sdl.SDL_Quit();
@@ -322,8 +323,8 @@ fn appMain() !void {
     if (sdl.SDL_getenv("REPETO_SCALE")) |v| scale_override = std.fmt.parseFloat(f32, std.mem.span(v)) catch null;
 
     window = sdl.SDL_CreateWindow("Repeto", base_w, base_h, sdl.SDL_WINDOW_RESIZABLE | sdl.SDL_WINDOW_HIGH_PIXEL_DENSITY) orelse fail("SDL_CreateWindow");
-    // Piksel yoğunluğunun karşılamadığı ölçek kadar pencereyi büyüt
-    // (ör. X11'de 1.5x ekran ölçeği: pencere 720x1200 piksel olur).
+    // Enlarge the window by the part of the scale not covered by pixel density
+    // (e.g. 1.5x display scale on X11: the window becomes 720x1200 pixels).
     if (!is_android) {
         const density = @max(sdl.SDL_GetWindowPixelDensity(window), 1.0);
         const extra = uiScale() / density;
@@ -351,8 +352,8 @@ fn appMain() !void {
     lv.lv_indev_set_group(keypad, group);
     lv.lv_group_set_focus_cb(group, onFocusChanged);
 
-    // Veritabanı: platformun uygulamaya ayırdığı klasörde
-    // (Linux: ~/.local/share/repeto/repeto/). REPETO_DB verilirse o dosya.
+    // Database: in the platform's per-app data folder
+    // (Linux: ~/.local/share/repeto/repeto/). REPETO_DB overrides the file.
     const pref = sdl.SDL_GetPrefPath("repeto", "repeto") orelse fail("SDL_GetPrefPath");
     defer sdl.SDL_free(pref);
     var path_buf: [1024]u8 = undefined;
@@ -364,7 +365,7 @@ fn appMain() !void {
     defer db.close();
     try db.seedDefaults();
     try db.memoDeleteExpired(dbm.now());
-    log("veritabanı: {s}, ölçek: {d:.2}", .{ db_path, ui_scale });
+    log("database: {s}, scale: {d:.2}", .{ db_path, ui_scale });
 
     try ui.init(gpa, &db, ui_scale);
     syncSafeArea();
@@ -385,14 +386,14 @@ fn appMain() !void {
 }
 
 // ---------------------------------------------------------------------------
-// Test modu (REPETO_TEST=1)
-// Girdiler X sunucusu yerine uygulamanın içinden, gerçek kullanımdaki
-// yollardan (keypad ve pointer indev) verilir. Masaüstüne dokunulmaz.
-// REPETO_SHOT=<klasör> verilirse belirli adımlarda ekran görüntüsü (BMP) alınır.
+// Test mode (REPETO_TEST=1)
+// Input is fed from inside the app instead of the X server, through the same
+// paths as real use (keypad and pointer indevs). The desktop is not touched.
+// With REPETO_SHOT=<dir>, screenshots (BMP) are taken at certain steps.
 
-/// Sürecin bellek kullanımı (kB). Sadece Linux'ta (/proc) çalışır, yoksa -1.
+/// Process memory usage (kB). Linux only (/proc); otherwise -1.
 fn rssKb() i64 {
-    // /proc dosyalarının boyutu 0 görünür; doğrudan read() ile okunur.
+    // /proc files report size 0; read them directly with read().
     const fd = std.posix.openatZ(std.posix.AT.FDCWD, "/proc/self/status", .{}, 0) catch return -1;
     defer _ = std.c.close(fd);
     var buf: [4096]u8 = undefined;
@@ -404,18 +405,18 @@ fn rssKb() i64 {
     return std.fmt.parseInt(i64, it.next() orelse return -1, 10) catch -1;
 }
 
-/// LVGL'nin bekleyen işlerini (yerleşim, async kapatma, çizim) bitirir.
+/// Finishes LVGL's pending work (layout, async deletes, drawing).
 fn settle() void {
     _ = lv.lv_timer_handler();
     lv.lv_refr_now(display);
 }
 
-/// İşaretçiyi bir nesnenin ortasına basıp bırakır.
+/// Presses and releases the pointer at the center of an object.
 fn tap(obj: ?*lv.lv_obj_t) !void {
     return tapAt(obj, null);
 }
 
-/// dx verilirse nesnenin sol kenarından dx piksel içeri, dikeyde ilk satıra basar.
+/// With dx, presses dx pixels in from the object's left edge, on the first line.
 fn tapAt(obj: ?*lv.lv_obj_t, dx: ?i32) !void {
     if (obj == null) return error.TestObjectMissing;
     lv.lv_obj_scroll_to_view_recursive(obj, false);
@@ -436,7 +437,7 @@ fn tapAt(obj: ?*lv.lv_obj_t, dx: ?i32) !void {
     settle();
 }
 
-/// Metin kutusundaki yazının üstünde soldan sağa sürükler (metin seçimi).
+/// Drags left to right over a text area's text (text selection).
 fn dragSelect(ta: ?*lv.lv_obj_t, px: i32) void {
     var area: lv.lv_area_t = undefined;
     lv.lv_obj_get_coords(lv.lv_textarea_get_label(ta), &area);
@@ -465,7 +466,7 @@ fn clipboard(buf: []u8) []const u8 {
     return buf[0..n];
 }
 
-/// Seçme ve Copy / Cut / Paste menüsü; sonunda metni eski hâline getirir.
+/// Selection and the Copy / Cut / Paste menu; restores the text at the end.
 fn testEditMenu(ta: ?*lv.lv_obj_t) !void {
     var orig_buf: [512]u8 = undefined;
     const orig = try std.fmt.bufPrintSentinel(&orig_buf, "{s}", .{std.mem.span(lv.lv_textarea_get_text(ta))}, 0);
@@ -476,7 +477,7 @@ fn testEditMenu(ta: ?*lv.lv_obj_t) !void {
     }.get;
     var cb: [512]u8 = undefined;
 
-    // sürükleyerek seç → menü açılır → Copy
+    // drag to select → menu opens → Copy
     dragSelect(ta, 60);
     if (ui.refs.edit_copy_btn == null) return error.TestEditMenuMissing;
     shot("05b_edit_menu");
@@ -486,32 +487,32 @@ fn testEditMenu(ta: ?*lv.lv_obj_t) !void {
     if (copied.len == 0 or !std.mem.startsWith(u8, orig, copied)) return error.TestCopy;
     if (!std.mem.eql(u8, txt(ta), orig)) return error.TestCopyChangedText;
 
-    // Cut: kopyalanan kısım baştan silinir
+    // Cut: the copied part is removed from the start
     dragSelect(ta, 60);
     try tap(ui.refs.edit_cut_btn);
     if (!std.mem.eql(u8, txt(ta), orig[copied.len..])) return error.TestCut;
 
-    // Paste: seçimin yerine panodaki metin gelir
+    // Paste: clipboard text replaces the selection
     dragSelect(ta, 60);
     try tap(ui.refs.edit_paste_btn);
     if (!std.mem.startsWith(u8, txt(ta), copied)) return error.TestPaste;
 
-    // seçim varken yazmak seçimin yerine geçer
+    // typing with a selection replaces it
     dragSelect(ta, 60);
     typeText("Q");
     if (txt(ta)[0] != 'Q') return error.TestTypeOverSelection;
 
-    // seçim varken geri silme yalnızca seçimi siler
+    // backspace with a selection deletes only the selection
     lv.lv_textarea_set_text(ta, orig.ptr);
     dragSelect(ta, 60);
     pushKey(lv.LV_KEY_BACKSPACE);
     flushKeys();
     if (!std.mem.eql(u8, txt(ta), orig[copied.len..])) {
-        log("backspace: [{s}] beklenen [{s}]", .{ txt(ta), orig[copied.len..] });
+        log("backspace: [{s}] expected [{s}]", .{ txt(ta), orig[copied.len..] });
         return error.TestBackspaceSelection;
     }
 
-    // dışarı dokununca menü kapanır
+    // tapping outside closes the menu
     lv.lv_textarea_set_text(ta, orig.ptr);
     dragSelect(ta, 60);
     if (ui.refs.edit_copy_btn == null) return error.TestEditMenuMissing;
@@ -520,9 +521,9 @@ fn testEditMenu(ta: ?*lv.lv_obj_t) !void {
     if (ui.refs.edit_copy_btn != null) return error.TestEditMenuNotClosed;
     lv.lv_textarea_clear_selection(ta);
     lv.lv_textarea_set_text(ta, orig.ptr);
-    log("kopyala/kes/yapistir testi: tamam ({d} bayt kopyalandi)", .{copied.len});
+    log("copy/cut/paste test: ok ({d} bytes copied)", .{copied.len});
 }
-/// Metin kutusuna dokunup yazar.
+/// Taps a text area and types into it.
 fn typeInto(ta: ?*lv.lv_obj_t, s: []const u8) !void {
     try tap(ta);
     typeText(s);
@@ -542,7 +543,7 @@ fn shot(name: []const u8) void {
 fn expectMsg(tab: ui.TabId, want: []const u8) !void {
     const got = ui.currentMsg(tab);
     if (!std.mem.eql(u8, got, want)) {
-        std.debug.print("test: HATA, beklenen mesaj '{s}', gelen '{s}'\n", .{ want, got });
+        std.debug.print("test: FAIL, expected message '{s}', got '{s}'\n", .{ want, got });
         return error.TestFailed;
     }
 }
@@ -550,7 +551,7 @@ fn expectMsg(tab: ui.TabId, want: []const u8) !void {
 fn expectCount(want: i64) !void {
     const got = try db.memoCount("");
     if (got != want) {
-        std.debug.print("test: HATA, beklenen memo sayısı {d}, gelen {d}\n", .{ want, got });
+        std.debug.print("test: FAIL, expected memo count {d}, got {d}\n", .{ want, got });
         return error.TestFailed;
     }
 }
@@ -558,67 +559,67 @@ fn expectCount(want: i64) !void {
 fn runTest() !void {
     settle();
     const start = try db.memoCount("");
-    std.debug.print("test: başlangıç RSS {d} kB, memo {d}\n", .{ rssKb(), start });
-    shot("01_today_bos");
+    std.debug.print("test: initial RSS {d} kB, memo {d}\n", .{ rssKb(), start });
+    shot("01_today_empty");
 
-    // --- Hint: ekle, hatalı ekle, düzenle ---
+    // --- Hint: add, add invalid, edit ---
     try tap(ui.tabButton(.hint));
     try tap(ui.refs.hint_new_btn);
     try typeInto(ui.refs.hint_prefix_ta, "wiki");
-    try typeInto(ui.refs.hint_url_ta, "https://tr.wikipedia.org/wiki/{q}");
-    try typeInto(ui.refs.hint_exp_ta, "Vikipedi");
+    try typeInto(ui.refs.hint_url_ta, "https://en.wikipedia.org/wiki/{q}");
+    try typeInto(ui.refs.hint_exp_ta, "Wikipedia");
     shot("02_hint_form");
     try tap(ui.refs.hint_submit_btn);
     try expectMsg(.hint, "Record has been saved.");
-    // Durum çubuğuna dokununca kapanır.
+    // Tapping the status bar closes it.
     try tap(ui.msgBar(.hint));
     try expectMsg(.hint, "");
 
     try tap(ui.refs.hint_new_btn);
-    try typeInto(ui.refs.hint_prefix_ta, "1yanlış");
+    try typeInto(ui.refs.hint_prefix_ta, "1wrong");
     try typeInto(ui.refs.hint_url_ta, "{raw}");
     try tap(ui.refs.hint_submit_btn);
     try expectMsg(.hint, "Prefix must start with a letter and contain only letters, digits, underscore or dash.");
-    shot("03_hint_hata");
-    try tap(ui.tabButton(.memo)); // formu bırakıp başka sekmeye geç
-    try tap(ui.tabButton(.hint)); // hâlâ form modunda
+    shot("03_hint_error");
+    try tap(ui.tabButton(.memo)); // leave the form for another tab
+    try tap(ui.tabButton(.hint)); // still in form mode
     try tap(ui.refs.hint_prefix_ta);
     lv.lv_textarea_set_text(ui.refs.hint_prefix_ta, "");
-    try typeInto(ui.refs.hint_prefix_ta, "ara");
+    try typeInto(ui.refs.hint_prefix_ta, "ddg");
     lv.lv_textarea_set_text(ui.refs.hint_url_ta, "");
     try typeInto(ui.refs.hint_url_ta, "https://duckduckgo.com/?q={q}");
     try tap(ui.refs.hint_submit_btn);
     try expectMsg(.hint, "Record has been saved.");
-    shot("04_hint_liste");
+    shot("04_hint_list");
 
-    // --- Memo: form üzerinden ekleme ---
+    // --- Memo: add via the form ---
     try tap(ui.tabButton(.memo));
     try tap(ui.refs.memo_new_btn);
-    try tap(ui.refs.insert_asis_btn); // boş metin
+    try tap(ui.refs.insert_asis_btn); // empty text
     try expectMsg(.memo, "You have left one or more fields empty.");
-    try typeInto(ui.refs.insert_ta, "Zig ile LVGL denemesi: ğüşıöç İĞÜŞÖÇ");
+    try typeInto(ui.refs.insert_ta, "Zig and LVGL trial: café naïve über ÉÏÜ");
     shot("05_memo_form");
     try testEditMenu(ui.refs.insert_ta);
     try tap(ui.refs.insert_asis_btn);
     try expectMsg(.memo, "Record has been saved.");
 
-    // önek butonuyla ("ara:" ilk hint, prefix sırasıyla)
+    // with the prefix button ("ddg:" is the first hint by prefix order)
     try tap(ui.refs.memo_new_btn);
     try typeInto(ui.refs.insert_ta, "zig lvgl");
     try tap(ui.refs.insert_first_prefix_btn);
     try expectMsg(.memo, "Record has been saved.");
     try expectCount(start + 2);
 
-    // link tıklaması: ilk kayıt (en yeni) "ara: zig lvgl"
-    try tapAt(ui.refs.memo_first_body, 15); // link metninin üstüne (solda)
+    // link click: first record (newest) is "ddg: zig lvgl"
+    try tapAt(ui.refs.memo_first_body, 15); // on the link text (left side)
     if (!std.mem.eql(u8, ui.last_opened_url, "https://duckduckgo.com/?q=zig+lvgl")) {
-        std.debug.print("test: HATA, link '{s}'\n", .{ui.last_opened_url});
+        std.debug.print("test: FAIL, link '{s}'\n", .{ui.last_opened_url});
         return error.TestFailed;
     }
-    try tap(ui.refs.hints_toggle_btn); // önekleri göster
-    shot("06_memo_liste");
+    try tap(ui.refs.hints_toggle_btn); // show prefixes
+    shot("06_memo_list");
 
-    // --- Çok sayıda kayıt: sayfalama, arama, silme ve bellek ölçümü ---
+    // --- Many records: paging, search, delete and memory measurement ---
     const rounds = 4;
     const per_round = 50;
     var n: usize = 0;
@@ -627,65 +628,75 @@ fn runTest() !void {
             n += 1;
             try tap(ui.refs.memo_new_btn);
             var buf: [64]u8 = undefined;
-            try typeInto(ui.refs.insert_ta, try std.fmt.bufPrint(&buf, "memo ğüş {d}", .{n}));
+            try typeInto(ui.refs.insert_ta, try std.fmt.bufPrint(&buf, "memo café {d}", .{n}));
             try tap(ui.refs.insert_asis_btn);
             try expectMsg(.memo, "Record has been saved.");
         }
-        // sonraki sayfa, arama, arama temizleme
+        // next page, search, clear search
         try tap(ui.refs.memo_next_btn);
-        try typeInto(ui.refs.memo_search_ta, "ğüş 1");
+        try typeInto(ui.refs.memo_search_ta, "café 1");
         try tap(ui.refs.memo_search_btn);
-        if (r == 0) shot("07_memo_arama");
+        if (r == 0) shot("07_memo_search");
         lv.lv_textarea_set_text(ui.refs.memo_search_ta, "");
         try tap(ui.refs.memo_search_btn);
-        // bir kayıt sil
+        // delete one record
         try tap(ui.refs.memo_first_delete_btn);
-        if (r == 0) shot("08_memo_silme_onay");
+        if (r == 0) shot("08_memo_delete_confirm");
         try tap(ui.refs.confirm_yes_btn);
         try expectMsg(.memo, "Record has been deleted.");
-        // diğer sekmeler
+        // other tabs
         try tap(ui.tabButton(.today));
         try tap(ui.tabButton(.hint));
         try tap(ui.tabButton(.memo));
 
         const expected = start + 2 + @as(i64, @intCast(n)) - @as(i64, @intCast(r + 1));
         try expectCount(expected);
-        std.debug.print("test: {d}. tur sonrası RSS {d} kB, memo {d}\n", .{ r + 1, rssKb(), expected });
+        std.debug.print("test: after round {d}: RSS {d} kB, memo {d}\n", .{ r + 1, rssKb(), expected });
     }
 
-    // --- Hint düzenle ve sil ---
+    // --- Hint: edit and delete ---
     try tap(ui.tabButton(.hint));
     try tap(ui.refs.hint_first_edit_btn);
     try tap(ui.refs.hint_submit_btn);
     try expectMsg(.hint, "You have not changed the record.");
-    try typeInto(ui.refs.hint_exp_ta, " (arama)");
+    try typeInto(ui.refs.hint_exp_ta, " (search)");
     try tap(ui.refs.hint_submit_btn);
     try expectMsg(.hint, "Record has been changed.");
     try tap(ui.refs.hint_first_delete_btn);
     try tap(ui.refs.confirm_yes_btn);
     try expectMsg(.hint, "Record has been deleted.");
-    shot("09_hint_silindi");
+    shot("09_hint_deleted");
 
-    // Today: 1, 3, 7, 14 ve 30 gün önceye kayıtlar (doğrudan veritabanına)
+    // Today: records 1, 3, 7, 14 and 30 days old (directly into the database)
     const today0 = dbm.localDayStart(dbm.now());
-    const ages = [_]i64{ 1, 3, 7, 14, 30, 2 }; // 2 gün önceki listede çıkmamalı
+    const ages = [_]i64{ 1, 3, 7, 14, 30, 2 }; // the 2-day-old one must not appear
     for (ages) |d| {
         var buf: [64]u8 = undefined;
-        try db.memoInsertAt(try std.fmt.bufPrint(&buf, "{d} gün önce: tekrar zamanı", .{d}), today0 - d * 86400);
+        try db.memoInsertAt(try std.fmt.bufPrint(&buf, "{d} days ago: time to review", .{d}), today0 - d * 86400);
     }
-    try db.memoInsertAt("wiki: Zig (programlama dili)", today0 - 3 * 86400);
+    try db.memoInsertAt("wiki: Zig (programming language)", today0 - 3 * 86400);
     try tap(ui.tabButton(.info));
     shot("11_info");
     try tap(ui.tabButton(.today));
     const today_list = try db.memoToday(std.heap.page_allocator, dbm.now());
     defer dbm.freeMemos(std.heap.page_allocator, today_list);
     if (today_list.len != 6) {
-        std.debug.print("test: HATA, today listesi {d} kayıt\n", .{today_list.len});
+        std.debug.print("test: FAIL, today list has {d} records\n", .{today_list.len});
         return error.TestFailed;
     }
     shot("10_today");
 
-    // Fare tekerleği: sahte SDL olaylarıyla (X sunucusuna girdi gönderilmez)
+    // A card tapped in Today is not reminded today; the next reminder is another card.
+    try tap(ui.refs.today_first_card);
+    if (try db.memoNextReminder(std.heap.page_allocator, dbm.now())) |m| {
+        defer dbm.freeMemo(std.heap.page_allocator, m);
+        if (m.id == today_list[0].id) {
+            std.debug.print("test: FAIL, card reviewed in Today was reminded\n", .{});
+            return error.TestFailed;
+        }
+    }
+
+    // Mouse wheel: via synthetic SDL events (no input sent to the X server)
     try tap(ui.tabButton(.memo));
     {
         var area: lv.lv_area_t = undefined;
@@ -695,34 +706,71 @@ fn runTest() !void {
         ev.motion.x = @floatFromInt(area.x1 + 5);
         ev.motion.y = @floatFromInt(area.y1 + 5);
         try handleEvent(&ev);
-        // Kaydırılan nesne: memo metninin kaydırılabilen ilk üst nesnesi (sekme)
+        // Scrolled object: the memo text's first scrollable ancestor (the tab)
         var tab = lv.lv_obj_get_parent(ui.refs.memo_first_body);
         while (tab != null and !(lv.lv_obj_is_scrollable(tab) and lv.lv_obj_get_scroll_bottom(tab) > 0)) tab = lv.lv_obj_get_parent(tab);
         const before = lv.lv_obj_get_scroll_y(tab);
         ev = std.mem.zeroes(sdl.SDL_Event);
         ev.type = sdl.SDL_EVENT_MOUSE_WHEEL;
-        ev.wheel.y = -3; // aşağı
+        ev.wheel.y = -3; // down
         try handleEvent(&ev);
         settle();
         const after = lv.lv_obj_get_scroll_y(tab);
         if (after <= before) {
-            std.debug.print("test: HATA, tekerlek kaydırmadı ({d} -> {d})\n", .{ before, after });
+            std.debug.print("test: FAIL, wheel did not scroll ({d} -> {d})\n", .{ before, after });
             return error.TestFailed;
         }
-        shot("11b_tekerlek");
+        shot("11b_wheel");
     }
 
-    // Pencere boyutu ve ölçek değişimi
+    // Window size and scale change
     try resizeDisplay(@intFromFloat(800 * uiScale()), @intFromFloat(500 * uiScale()));
     settle();
-    shot("12_yatay");
+    shot("12_landscape");
     try resizeDisplay(@intFromFloat(base_w * uiScale()), @intFromFloat(base_h * uiScale()));
     try applyScale(uiScale() * 1.5);
     try tap(ui.tabButton(.memo));
     try tap(ui.refs.memo_new_btn);
-    try typeInto(ui.refs.insert_ta, "ölçek değişti");
+    try typeInto(ui.refs.insert_ta, "scale changed");
     try tap(ui.refs.insert_asis_btn);
     try expectMsg(.memo, "Record has been saved.");
-    shot("13_olcek");
-    std.debug.print("test: tamam\n", .{});
+    shot("13_scale");
+    std.debug.print("test: ok\n", .{});
+}
+
+// ---------------------------------------------------------------------------
+// Reminder
+
+/// Called by Android's ReminderReceiver (separate process, every 10 minutes)
+/// via src/android_helpers.c. During daytime hours, takes the first memo due
+/// for review today that has not been reminded yet and marks it as reminded.
+/// The text and link ("" if none) are written to the buffers as
+/// null-terminated strings. Returns 1 if there is a reminder, 0 if not, -1 on error.
+export fn repeto_next_reminder(path: [*:0]const u8, id: *i64, text_buf: [*]u8, text_cap: usize, url_buf: [*]u8, url_cap: usize) c_int {
+    const t = dbm.now();
+    if (!textm.inReminderHours(dbm.localHour(t))) return 0;
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rdb = dbm.Db.open(path) catch return -1;
+    defer rdb.close();
+    const m = (rdb.memoNextReminder(a, t) catch return -1) orelse return 0;
+    const hints = rdb.hintList(a) catch return -1;
+    const r = textm.reminderText(a, m.body, hints) catch return -1;
+    id.* = m.id;
+    copyUtf8Z(text_buf[0..text_cap], r.text);
+    const url = r.url orelse "";
+    // A link that does not fit is not truncated; it is omitted.
+    copyUtf8Z(url_buf[0..url_cap], if (url.len < url_cap) url else "");
+    return 1;
+}
+
+/// Copies at most dst.len - 1 bytes (cutting at a UTF-8 character boundary) and appends 0.
+fn copyUtf8Z(dst: []u8, src: []const u8) void {
+    var n = @min(src.len, dst.len - 1);
+    if (n < src.len) {
+        while (n > 0 and (src[n] & 0xC0) == 0x80) n -= 1;
+    }
+    @memcpy(dst[0..n], src[0..n]);
+    dst[n] = 0;
 }

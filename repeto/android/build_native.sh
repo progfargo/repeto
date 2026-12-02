@@ -1,10 +1,10 @@
 #!/bin/sh
-# Zig ile Android için libmain.so (uygulama + LVGL + SQLite) ve libSDL3.so
-# derler, Gradle projesinin jniLibs klasörüne (android/app/libs/<abi>) kopyalar.
+# Builds libmain.so (app + LVGL + SQLite) and libSDL3.so for Android with Zig
+# and copies them into the Gradle project's jniLibs folder (android/app/libs/<abi>).
 #
-# Kullanım: android/build_native.sh [abi...]   (varsayılan: arm64-v8a; x86_64 de verilebilir)
-# Ortam:    ANDROID_NDK_HOME (varsayılan ~/Android/Sdk/ndk/28.2.13676358)
-#           OPT (varsayılan ReleaseSmall)
+# Usage:    android/build_native.sh [abi...]   (default: arm64-v8a; x86_64 also accepted)
+# Env:      ANDROID_NDK_HOME (default ~/Android/Sdk/ndk/28.2.13676358)
+#           OPT (default ReleaseSmall)
 set -eu
 NDK=${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/28.2.13676358}
 API=24
@@ -15,7 +15,7 @@ for ABI in $ABIS; do
     case $ABI in
         arm64-v8a) T=aarch64-linux-android ;;
         x86_64) T=x86_64-linux-android ;;
-        *) echo "bilinmeyen ABI: $ABI"; exit 1 ;;
+        *) echo "unknown ABI: $ABI"; exit 1 ;;
     esac
     OUT=zig-out/android/$ABI
     echo "== $ABI"

@@ -1,8 +1,8 @@
-//! Info sekmesinin metinleri. Kaynak: eski web sürümünün veritabanı
-//! (textContent 'about' ve faq tabloları, 2026-11-04 itibarıyla).
-//! Web sürümüne özgü FAQ maddeleri (üyelik, PWA kurulumu, tarayıcıdan
-//! paylaşma, telefonda tarayıcıyla kullanma) çıkarıldı; hint maddesindeki
-//! menü yolu bu uygulamaya göre uyarlandı.
+//! Texts for the Info tab. Source: the old web version's database
+//! (textContent 'about' and faq tables, as of 2026-11-04).
+//! Web-only FAQ entries (accounts, PWA install, sharing from the browser,
+//! using it in a phone browser) were removed; the menu path in the hint
+//! entry was adapted to this app.
 
 pub const about_title = "About repeto";
 

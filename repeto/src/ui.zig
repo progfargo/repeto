@@ -1,11 +1,11 @@
-//! Ekranlar (LVGL).
-//! Metinler İngilizce. Görünüm LVGL'nin "Widgets" demosunu
-//! örnek alır: Montserrat font, üstte sekme çubuğu, gölgeli beyaz kartlar,
-//! başlık + soluk açıklama, ana renkte ikonlar.
+//! Screens (LVGL).
+//! Texts are in English. The look follows LVGL's "Widgets" demo:
+//! Montserrat font, tab bar on top, white cards with shadows,
+//! title + muted description, icons in the primary color.
 //!
-//! Her sekmenin kendi arena'sı var: sekme yeniden çizilirken önce LVGL
-//! nesneleri silinir, sonra arena sıfırlanır. Nesnelerin user_data olarak
-//! tuttuğu veriler (link adresleri vb.) bu arena'da yaşar.
+//! Each tab has its own arena: when a tab is redrawn, its LVGL objects
+//! are deleted first, then the arena is reset. Data that objects hold as
+//! user_data (link addresses etc.) lives in this arena.
 
 const std = @import("std");
 const lv = @import("lvgl");
@@ -20,7 +20,7 @@ const Allocator = std.mem.Allocator;
 extern fn repeto_font_set_fallback(font: ?*lv.lv_font_t, fallback: ?*const lv.lv_font_t) void;
 
 // ---------------------------------------------------------------------------
-// Görünüm sabitleri
+// Appearance constants
 
 const color_primary = 0x2196F3;
 const color_danger = 0xF44336;
@@ -39,15 +39,15 @@ fn msgColors(kind: MsgKind) struct { bg: u32, fg: u32, icon: [*:0]const u8 } {
     };
 }
 
-// Ölçüler 1x ekran için piksel; dp() ile ekran ölçeğine çevrilir.
-const pad = 12; // kart ve sekme iç boşluğu
-const gap = 12; // kartlar arası boşluk
-const icon_btn = 40; // ikon butonu boyu
+// Sizes are pixels at 1x; dp() converts them to the screen scale.
+const pad = 12; // card and tab padding
+const gap = 12; // gap between cards
+const icon_btn = 40; // icon button size
 
-/// Ekran ölçeği (1.0 = 1x). Yüksek DPI ekranlarda ve telefonlarda > 1.
+/// Screen scale (1.0 = 1x). > 1 on high-DPI screens and phones.
 var scale: f32 = 1.0;
 
-/// 1x piksel değerini ekran ölçeğine çevirir.
+/// Converts a 1x pixel value to the screen scale.
 fn dp(v: i32) i32 {
     if (v == 0) return 0;
     return @max(1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(v)) * scale))));
@@ -57,11 +57,11 @@ var font_normal: ?*lv.lv_font_t = null;
 var font_small: ?*lv.lv_font_t = null;
 var font_bold: ?*lv.lv_font_t = null;
 var font_title: ?*lv.lv_font_t = null;
-/// Her yazı fontunun ikon (Font Awesome) yedeği
+/// Icon (Font Awesome) fallback for each text font
 var icon_fonts: [4]?*lv.lv_font_t = @splat(null);
 
 // ---------------------------------------------------------------------------
-// Durum
+// State
 
 var gpa: Allocator = undefined;
 var db: *dbm.Db = undefined;
@@ -73,17 +73,17 @@ pub const TabId = Tab;
 var tabview: ?*lv.lv_obj_t = null;
 var tabs: [tab_count]?*lv.lv_obj_t = @splat(null);
 var arenas: [tab_count]std.heap.ArenaAllocator = undefined;
-/// Her sekmenin mesaj kutusu (yoksa null)
+/// Message box of each tab (null if none)
 var msg_boxes: [tab_count]?*lv.lv_obj_t = @splat(null);
 var msg_labels: [tab_count]?*lv.lv_obj_t = @splat(null);
 var msg_timers: [tab_count]?*lv.lv_timer_t = @splat(null);
-/// Olay mesajları bu süre sonra kaybolur; sayfanın durumunu anlatan mesajlar kalır (showStickyMsg).
+/// Event messages disappear after this time; messages describing the page state stay (showStickyMsg).
 pub var msg_timeout_ms: u32 = 10_000;
 
-/// "önek: " kısımları görünsün mü (varsayılan gizli)
+/// Whether "prefix: " parts are shown (hidden by default)
 var hints_visible = false;
 
-// Memo sekmesi
+// Memo tab
 const MemoMode = enum { list, insert };
 var memo_mode: MemoMode = .list;
 var search_key_buf: [256]u8 = undefined;
@@ -91,18 +91,19 @@ var search_key: []const u8 = "";
 var page_no: i64 = 1;
 var pending_delete_memo: i64 = 0;
 
-// Hint sekmesi
+// Hint tab
 const HintMode = enum { list, form };
 var hint_mode: HintMode = .list;
-var hint_edit_id: i64 = 0; // 0: yeni kayıt
+var hint_edit_id: i64 = 0; // 0: new record
 var pending_delete_hint: i64 = 0;
 
-// Sekme yeniden çizildiğinde gösterilecek mesaj
+// Message to show when the tab is redrawn
 const PendingMsg = struct { kind: MsgKind, text: []const u8 };
 var pending_msg: [tab_count]?PendingMsg = @splat(null);
 
-// Testlerin dokunacağı nesneler (test modu için)
+// Objects the tests interact with (for test mode)
 pub const Refs = struct {
+    today_first_card: ?*lv.lv_obj_t = null,
     memo_new_btn: ?*lv.lv_obj_t = null,
     memo_search_ta: ?*lv.lv_obj_t = null,
     memo_search_btn: ?*lv.lv_obj_t = null,
@@ -129,18 +130,18 @@ pub const Refs = struct {
 };
 pub var refs: Refs = .{};
 
-/// Son açılmak istenen link (testler kontrol eder)
+/// Last link requested to open (checked by tests)
 pub var last_opened_url_buf: [512]u8 = undefined;
 pub var last_opened_url: []const u8 = "";
 
 // ---------------------------------------------------------------------------
-// Giriş
+// Setup
 
 const font_regular_data = @embedFile("font_regular");
 const font_semibold_data = @embedFile("font_semibold");
 const font_icons_data = @embedFile("font_icons");
 
-/// TTF fontu ölçeğe göre oluşturur; ikonlar için Font Awesome yedeğini bağlar.
+/// Creates a TTF font for the scale; attaches the Font Awesome fallback for icons.
 fn makeFont(data: []const u8, size: i32, icon_slot: usize) ?*lv.lv_font_t {
     const px = dp(size);
     const f = lv.lv_tiny_ttf_create_data(data.ptr, data.len, px);
@@ -168,13 +169,13 @@ pub fn init(allocator: Allocator, database: *dbm.Db, ui_scale: f32) !void {
     try build(ui_scale, .today);
 }
 
-/// Ekran ölçeği değişince (pencere farklı DPI'lı monitöre taşındı vb.)
-/// arayüzü yeni ölçekle baştan kurar; açık sekme ve durum korunur.
+/// When the screen scale changes (window moved to a monitor with a different DPI etc.)
+/// rebuilds the UI at the new scale; the active tab and state are kept.
 pub fn setScale(ui_scale: f32) !void {
     if (@abs(ui_scale - scale) < 0.01) return;
     const active = activeTab();
     lv.lv_obj_delete(tabview);
-    lv.lv_obj_clean(lv.lv_layer_top()); // açık onay penceresi varsa
+    lv.lv_obj_clean(lv.lv_layer_top()); // open confirm dialog, if any
     refs = .{};
     destroyFonts();
     try build(ui_scale, active);
@@ -189,21 +190,21 @@ fn build(ui_scale: f32, active: Tab) !void {
     if (font_normal == null or font_small == null or font_bold == null or font_title == null)
         return error.FontLoadFailed;
 
-    // Font temaya verilir; böylece tüm widget'lar (sekmeler, metin kutuları,
-    // onay pencereleri) aynı fontu kullanır.
+    // The font is given to the theme, so all widgets (tabs, text areas,
+    // confirm dialogs) use the same font.
     const disp = lv.lv_display_get_default();
     const theme = lv.lv_theme_default_init(disp, lv.lv_color_hex(color_primary), lv.lv_color_hex(color_danger), false, font_normal);
     lv.lv_display_set_theme(disp, theme);
 
     const scr = lv.lv_screen_active();
     lv.lv_obj_set_style_text_font(scr, font_normal, 0);
-    lv.lv_obj_set_style_text_font(lv.lv_layer_top(), font_normal, 0); // onay pencereleri burada açılır
+    lv.lv_obj_set_style_text_font(lv.lv_layer_top(), font_normal, 0); // confirm dialogs open here
 
     tabview = lv.lv_tabview_create(scr);
     lv.lv_obj_set_size(tabview, lv.lv_pct(100), lv.lv_pct(100));
     lv.lv_tabview_set_tab_bar_size(tabview, dp(48));
     lv.lv_obj_set_style_text_font(lv.lv_tabview_get_tab_bar(tabview), font_bold, 0);
-    // Sekmeler arasında kaydırarak geçiş kapalı (liste kaydırmasıyla karışmasın)
+    // Swiping between tabs is off (so it doesn't clash with list scrolling)
     lv.lv_obj_set_scrollable(lv.lv_tabview_get_content(tabview), false);
 
     tabs[0] = lv.lv_tabview_add_tab(tabview, "Today");
@@ -248,9 +249,9 @@ fn onTabChanged(_: ?*lv.lv_event_t) callconv(.c) void {
 }
 
 // ---------------------------------------------------------------------------
-// Temel bileşenler
+// Basic components
 
-/// Sekmeyi temizler, arena'sını sıfırlar ve arena allocator'ını döndürür.
+/// Clears the tab, resets its arena and returns the arena allocator.
 fn beginTab(tab: Tab) Allocator {
     const i = @intFromEnum(tab);
     lv.lv_obj_clean(tabs[i]);
@@ -258,9 +259,9 @@ fn beginTab(tab: Tab) Allocator {
     msg_labels[i] = null;
     stopMsgTimer(i);
     _ = arenas[i].reset(.retain_capacity);
-    // Sekmeyle ilgili test referanslarını sıfırla
+    // Reset the tab's test references
     switch (tab) {
-        .today => {},
+        .today => refs.today_first_card = null,
         .memo => {
             refs.memo_new_btn = null;
             refs.memo_search_ta = null;
@@ -296,7 +297,7 @@ fn zfmt(a: Allocator, comptime fmt: []const u8, args: anytype) [*:0]const u8 {
     return (a.printSentinel(fmt, args, 0) catch return "").ptr;
 }
 
-/// Kenarsız, saydam kapsayıcı (yerleşim için)
+/// Borderless, transparent container (for layout)
 fn box(parent: ?*lv.lv_obj_t, flow: lv.lv_flex_flow_t) ?*lv.lv_obj_t {
     const b = lv.lv_obj_create(parent);
     lv.lv_obj_remove_style_all(b);
@@ -308,7 +309,7 @@ fn box(parent: ?*lv.lv_obj_t, flow: lv.lv_flex_flow_t) ?*lv.lv_obj_t {
     return b;
 }
 
-/// Gölgeli beyaz kart (dikey)
+/// White card with shadow (vertical)
 fn card(parent: ?*lv.lv_obj_t) ?*lv.lv_obj_t {
     const c = lv.lv_obj_create(parent);
     lv.lv_obj_set_size(c, lv.lv_pct(100), lv.LV_SIZE_CONTENT);
@@ -345,7 +346,7 @@ fn bold(parent: ?*lv.lv_obj_t, s: [*:0]const u8) ?*lv.lv_obj_t {
     return l;
 }
 
-/// Soluk, küçük yazı (Widgets demosundaki style_text_muted gibi)
+/// Muted, small text (like style_text_muted in the Widgets demo)
 fn muted(parent: ?*lv.lv_obj_t, s: [*:0]const u8) ?*lv.lv_obj_t {
     const l = label(parent, s);
     lv.lv_obj_set_style_text_font(l, font_small, 0);
@@ -353,7 +354,7 @@ fn muted(parent: ?*lv.lv_obj_t, s: [*:0]const u8) ?*lv.lv_obj_t {
     return l;
 }
 
-/// Birincil (dolu, mavi) buton; tema stilini kullanır.
+/// Primary (filled, blue) button; uses the theme style.
 fn button(parent: ?*lv.lv_obj_t, s: [*:0]const u8, cb: lv.lv_event_cb_t, user_data: ?*anyopaque) ?*lv.lv_obj_t {
     const b = lv.lv_button_create(parent);
     const l = lv.lv_label_create(b);
@@ -364,7 +365,7 @@ fn button(parent: ?*lv.lv_obj_t, s: [*:0]const u8, cb: lv.lv_event_cb_t, user_da
     return b;
 }
 
-/// Çerçeveli (ikincil) buton. danger: kırmızı.
+/// Outlined (secondary) button. danger: red.
 fn outlineButton(parent: ?*lv.lv_obj_t, s: [*:0]const u8, cb: lv.lv_event_cb_t, user_data: ?*anyopaque, danger: bool) ?*lv.lv_obj_t {
     const b = button(parent, s, cb, user_data);
     const color = lv.lv_color_hex(if (danger) color_danger else color_primary);
@@ -376,7 +377,7 @@ fn outlineButton(parent: ?*lv.lv_obj_t, s: [*:0]const u8, cb: lv.lv_event_cb_t, 
     return b;
 }
 
-/// Kare ikon butonu (yalnızca LV_SYMBOL_*)
+/// Square icon button (LV_SYMBOL_* only)
 fn iconButton(parent: ?*lv.lv_obj_t, symbol: [*:0]const u8, cb: lv.lv_event_cb_t, user_data: ?*anyopaque, danger: bool) ?*lv.lv_obj_t {
     const b = outlineButton(parent, symbol, cb, user_data, danger);
     lv.lv_obj_set_size(b, dp(icon_btn), dp(icon_btn));
@@ -391,7 +392,7 @@ fn textarea(parent: ?*lv.lv_obj_t, one_line: bool, max_len: u32, initial: []cons
     lv.lv_textarea_set_max_length(ta, max_len);
     lv.lv_obj_set_style_radius(ta, dp(10), 0);
     lv.lv_textarea_set_text(ta, (a.dupeSentinel(u8, initial, 0) catch return ta).ptr);
-    // Sürükleyerek seçme; uzun basınca / seçim bitince Kopyala-Yapıştır menüsü
+    // Drag to select; Copy/Paste menu on long press / when selection ends
     lv.lv_textarea_set_text_selection(ta, true);
     _ = lv.lv_obj_add_event_cb(ta, onTaPointer, lv.LV_EVENT_ALL, null);
     _ = lv.lv_obj_add_event_cb(ta, onTaKey, lv.LV_EVENT_KEY | lv.LV_EVENT_PREPROCESS, null);
@@ -399,11 +400,11 @@ fn textarea(parent: ?*lv.lv_obj_t, one_line: bool, max_len: u32, initial: []cons
 }
 
 // ---------------------------------------------------------------------------
-// Metin kutusu: seçme ve Select all / Copy / Cut / Paste menüsü
+// Text area: selection and Select all / Copy / Cut / Paste menu
 
 const no_sel: u32 = 0xFFFF; // LV_LABEL_TEXT_SELECTION_OFF
 
-/// Menünün ait olduğu metin kutusu ve menünün kendisi (layer_top'ta)
+/// The text area the menu belongs to, and the menu itself (on layer_top)
 var edit_ta: ?*lv.lv_obj_t = null;
 var edit_menu: ?*lv.lv_obj_t = null;
 var long_pressed = false;
@@ -412,7 +413,7 @@ const EditAction = enum(usize) { select_all = 1, copy, cut, paste };
 
 const Sel = struct { start: u32, end: u32 };
 
-/// Seçili karakter aralığı [start, end); seçim yoksa null.
+/// Selected character range [start, end); null if no selection.
 fn selection(ta: ?*lv.lv_obj_t) ?Sel {
     const lbl = lv.lv_textarea_get_label(ta);
     const s = lv.lv_label_get_text_selection_start(lbl);
@@ -421,7 +422,7 @@ fn selection(ta: ?*lv.lv_obj_t) ?Sel {
     return .{ .start = @min(s, e), .end = @max(s, e) };
 }
 
-/// Karakter sırasını UTF-8 bayt konumuna çevirir.
+/// Converts a character index to a UTF-8 byte offset.
 fn byteOffset(s: []const u8, char_idx: u32) usize {
     var n: u32 = 0;
     for (s, 0..) |b, i| {
@@ -446,7 +447,7 @@ fn selectedText(ta: ?*lv.lv_obj_t, sel: Sel) []const u8 {
     return t[byteOffset(t, sel.start)..byteOffset(t, sel.end)];
 }
 
-/// Seçili metni siler, imleci seçimin başına koyar.
+/// Deletes the selected text and puts the cursor at the selection start.
 fn deleteSelection(ta: ?*lv.lv_obj_t, sel: Sel) void {
     const t = taText(ta);
     const b0 = byteOffset(t, sel.start);
@@ -471,7 +472,7 @@ fn paste(ta: ?*lv.lv_obj_t) void {
     if (s.len == 0) return;
     if (selection(ta)) |sel| deleteSelection(ta, sel);
     if (lv.lv_textarea_get_one_line(ta)) {
-        // tek satırlık kutuya satır sonu girmesin
+        // no line breaks in a one-line text area
         for (s) |*ch| {
             if (ch.* == '\n' or ch.* == '\r' or ch.* == '\t') ch.* = ' ';
         }
@@ -479,10 +480,10 @@ fn paste(ta: ?*lv.lv_obj_t) void {
     lv.lv_textarea_add_text(ta, clip);
 }
 
-/// Seçim varken yazılan karakter seçimin yerine geçer; silme tuşu seçimi siler.
+/// With a selection, a typed character replaces it; delete keys remove it.
 fn onTaKey(e: ?*lv.lv_event_t) callconv(.c) void {
     const ta = lv.lv_event_get_target_obj(e);
-    if (edit_ta == ta) closeEditMenu(false); // yazmaya başlanınca menü kapanır
+    if (edit_ta == ta) closeEditMenu(false); // typing closes the menu
     const sel = selection(ta) orelse return;
     const key = lv.lv_event_get_key(e);
     switch (key) {
@@ -520,14 +521,14 @@ fn closeEditMenu(clear_sel: bool) void {
         refs.edit_cut_btn = null;
         refs.edit_copy_btn = null;
         refs.edit_paste_btn = null;
-        lv.lv_obj_add_flag(m, lv.LV_OBJ_FLAG_HIDDEN); // hemen dokunma almasın
-        lv.lv_obj_delete_async(m); // kendi düğmesinin olayından da çağrılır
+        lv.lv_obj_add_flag(m, lv.LV_OBJ_FLAG_HIDDEN); // stop taking touches right away
+        lv.lv_obj_delete_async(m); // also called from its own button's event
     }
 }
 
 fn onEditMenuDeleted(e: ?*lv.lv_event_t) callconv(.c) void {
-    // layer_top başka yerden temizlenirse (geri tuşu, ölçek değişimi)
-    if (lv.lv_event_get_target_obj(e) != edit_menu) return; // eski menünün gecikmeli silinmesi
+    // if layer_top is cleaned elsewhere (back key, scale change)
+    if (lv.lv_event_get_target_obj(e) != edit_menu) return; // delayed deletion of an old menu
     edit_menu = null;
     edit_ta = null;
     refs.edit_select_all_btn = null;
@@ -548,7 +549,7 @@ fn onEditItem(e: ?*lv.lv_event_t) callconv(.c) void {
             const lbl = lv.lv_textarea_get_label(ta);
             lv.lv_label_set_text_selection_start(lbl, 0);
             lv.lv_label_set_text_selection_end(lbl, charCount(taText(ta)));
-            openEditMenu(ta); // Copy / Cut görünsün
+            openEditMenu(ta); // show Copy / Cut
             return;
         },
         .copy => if (selection(ta)) |sel| copyToClipboard(selectedText(ta, sel)),
@@ -561,7 +562,7 @@ fn onEditItem(e: ?*lv.lv_event_t) callconv(.c) void {
     closeEditMenu(true);
 }
 
-/// Metin kutusunun üstünde (yer yoksa altında) koyu renkli menü açar.
+/// Opens a dark menu above the text area (below it if there's no room).
 fn openEditMenu(ta: ?*lv.lv_obj_t) void {
     closeEditMenu(false);
     const has_sel = selection(ta) != null;
@@ -569,7 +570,7 @@ fn openEditMenu(ta: ?*lv.lv_obj_t) void {
     const has_clip = sdl.SDL_HasClipboardText();
     if (!has_sel and !has_text and !has_clip) return;
 
-    // Tüm ekranı kaplayan saydam katman: dışarı dokununca menü kapanır
+    // Transparent full-screen layer: tapping outside closes the menu
     const backdrop = lv.lv_obj_create(lv.lv_layer_top());
     lv.lv_obj_remove_style_all(backdrop);
     lv.lv_obj_set_size(backdrop, lv.lv_pct(100), lv.lv_pct(100));
@@ -613,7 +614,7 @@ fn openEditMenu(ta: ?*lv.lv_obj_t) void {
         if (it.action == .cut) refs.edit_cut_btn = l;
     }
 
-    // Konum: kutunun üstü, sığmazsa altı; yatayda ekrana sığdır
+    // Position: above the box, below if it doesn't fit; clamp horizontally to the screen
     lv.lv_obj_update_layout(bar);
     var area: lv.lv_area_t = undefined;
     lv.lv_obj_get_coords(ta, &area);
@@ -634,7 +635,7 @@ fn taText(ta: ?*lv.lv_obj_t) []const u8 {
     return std.mem.span(lv.lv_textarea_get_text(ta));
 }
 
-/// Form alanı: kalın etiket, metin kutusu, isteğe bağlı açıklama
+/// Form field: bold label, text area, optional description
 fn field(parent: ?*lv.lv_obj_t, a: Allocator, name: [*:0]const u8, max_len: u32, initial: []const u8, help: ?[*:0]const u8) ?*lv.lv_obj_t {
     _ = bold(parent, name);
     const ta = textarea(parent, true, max_len, initial, a);
@@ -642,8 +643,8 @@ fn field(parent: ?*lv.lv_obj_t, a: Allocator, name: [*:0]const u8, max_len: u32,
     return ta;
 }
 
-/// Sekmenin üstündeki başlık kartı: başlık, açıklama ve sağda eylemler.
-/// Eylem butonları için döndürülen kapsayıcı kullanılır.
+/// Header card at the top of a tab: title, description and actions on the right.
+/// Use the returned container for action buttons.
 const Header = struct { card: ?*lv.lv_obj_t, actions: ?*lv.lv_obj_t, subtitle: ?*lv.lv_obj_t };
 
 fn header(parent: ?*lv.lv_obj_t, title_text: [*:0]const u8, subtitle: [*:0]const u8) Header {
@@ -660,14 +661,14 @@ fn header(parent: ?*lv.lv_obj_t, title_text: [*:0]const u8, subtitle: [*:0]const
     return .{ .card = c, .actions = actions, .subtitle = sub };
 }
 
-/// Olay mesajı: bir süre sonra kaybolur.
+/// Event message: disappears after a while.
 fn showMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
     putMsg(tab, kind, msg);
     const i = @intFromEnum(tab);
     msg_timers[i] = lv.lv_timer_create(onMsgTimeout, msg_timeout_ms, @ptrFromInt(i + 1));
 }
 
-/// Sayfanın durumunu anlatan mesaj: sayfa değişene kadar kalır.
+/// Message describing the page state: stays until the page changes.
 fn showStickyMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
     putMsg(tab, kind, msg);
 }
@@ -696,8 +697,8 @@ fn putMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
     const a = arenas[i].allocator();
     const colors = msgColors(kind);
     if (msg_boxes[i] == null) {
-        // Durum çubuğu: sayfanın altında, yerleşimin dışında yüzen iki satır;
-        // mesaj gelip gidince sayfa yerinden oynamaz.
+        // Status bar: two lines floating at the bottom of the page, outside the layout;
+        // the page doesn't shift as messages come and go.
         const line_h = lv.lv_font_get_line_height(font_normal);
         const b = lv.lv_obj_create(tabs[i]);
         lv.lv_obj_add_flag(b, lv.LV_OBJ_FLAG_FLOATING);
@@ -710,16 +711,16 @@ fn putMsg(tab: Tab, kind: MsgKind, msg: []const u8) void {
         lv.lv_obj_set_style_shadow_width(b, dp(12), 0);
         lv.lv_obj_set_style_shadow_opa(b, lv.LV_OPA_20, 0);
         lv.lv_obj_set_scrollable(b, false);
-        // Sayfanın altını örter: dokununca kapanır.
+        // Covers the bottom of the page: tap to close.
         _ = lv.lv_obj_add_event_cb(b, onMsgTap, lv.LV_EVENT_CLICKED, @ptrFromInt(i + 1));
         lv.lv_obj_set_flex_flow(b, lv.LV_FLEX_FLOW_ROW);
         lv.lv_obj_set_flex_align(b, lv.LV_FLEX_ALIGN_START, lv.LV_FLEX_ALIGN_CENTER, lv.LV_FLEX_ALIGN_CENTER);
         lv.lv_obj_set_style_pad_column(b, dp(10), 0);
-        _ = lv.lv_label_create(b); // ikon
+        _ = lv.lv_label_create(b); // icon
         const l = label(b, "");
         lv.lv_obj_set_width(l, 1);
         lv.lv_obj_set_flex_grow(l, 1);
-        // En çok iki satır; daha uzun metin "..." ile biter.
+        // At most two lines; longer text ends with "...".
         lv.lv_obj_set_style_max_height(l, 2 * line_h, 0);
         lv.lv_label_set_long_mode(l, lv.LV_LABEL_LONG_MODE_DOTS);
         msg_boxes[i] = b;
@@ -740,7 +741,7 @@ fn onMsgTap(e: ?*lv.lv_event_t) callconv(.c) void {
     hideMsg(i);
 }
 
-/// Test modu: sekmenin durum çubuğu (görünmüyorsa null)
+/// Test mode: the tab's status bar (null if not visible)
 pub fn msgBar(tab: Tab) ?*lv.lv_obj_t {
     const b = msg_boxes[@intFromEnum(tab)] orelse return null;
     return if (lv.lv_obj_is_hidden(b)) null else b;
@@ -762,7 +763,7 @@ fn dbError(tab: Tab) void {
     showStickyMsg(tab, .warning, "Database error.");
 }
 
-/// Hint önek görünürlüğünü değiştiren ikon butonu (Today ve Memo'da).
+/// Icon button that toggles hint prefix visibility (on Today and Memo).
 fn hintsToggle(parent: ?*lv.lv_obj_t) void {
     refs.hints_toggle_btn = iconButton(parent, if (hints_visible) lv.LV_SYMBOL_EYE_OPEN else lv.LV_SYMBOL_EYE_CLOSE, onHintsToggle, null, false);
 }
@@ -773,16 +774,16 @@ fn onHintsToggle(_: ?*lv.lv_event_t) callconv(.c) void {
 }
 
 // ---------------------------------------------------------------------------
-// Memo metni gösterimi (spangroup + linkler)
+// Memo text display (spangroup + links)
 
 const LinkMap = struct {
-    /// spangroup'taki her span için açılacak adres (link değilse null)
+    /// URL to open for each span in the spangroup (null if not a link)
     urls: []?[:0]const u8,
 };
 
 fn memoBody(parent: ?*lv.lv_obj_t, a: Allocator, body: []const u8, key: []const u8, hints: []const dbm.Hint) ?*lv.lv_obj_t {
     const sg = lv.lv_spangroup_create(parent);
-    // Genişlik sabit (yüzde) olmalı; LV_SIZE_CONTENT olursa satır kırılmaz.
+    // Width must be fixed (percent); with LV_SIZE_CONTENT lines don't wrap.
     lv.lv_obj_set_width(sg, lv.lv_pct(100));
     lv.lv_obj_set_height(sg, lv.LV_SIZE_CONTENT);
     lv.lv_obj_set_style_text_line_space(sg, dp(4), 0);
@@ -800,7 +801,7 @@ fn memoBody(parent: ?*lv.lv_obj_t, a: Allocator, body: []const u8, key: []const 
         const sp = lv.lv_spangroup_add_span(sg);
         lv.lv_span_set_text(sp, (a.dupeSentinel(u8, s.text, 0) catch continue).ptr);
         const st = lv.lv_span_get_style(sp);
-        // Span'lar arka plan rengi çizmiyor; vurgu kalın ve renkli yazıyla.
+        // Spans don't draw a background color; highlight with bold, colored text.
         if (s.find) {
             lv.lv_style_set_text_font(st, font_bold);
             lv.lv_style_set_text_color(st, lv.lv_color_hex(color_find));
@@ -846,10 +847,10 @@ fn openUrl(url: [:0]const u8) void {
     const n = @min(url.len, last_opened_url_buf.len);
     @memcpy(last_opened_url_buf[0..n], url[0..n]);
     last_opened_url = last_opened_url_buf[0..n];
-    // Test modunda tarayıcı açılmaz
+    // No browser in test mode
     if (sdl.SDL_getenv("REPETO_TEST") != null) return;
     if (is_android) {
-        // Açık tarayıcıyı kullanır (bkz. RepetoActivity.openUrl)
+        // Uses the open browser (see RepetoActivity.openUrl)
         if (!repeto_android_open_url(url.ptr)) _ = sdl.SDL_OpenURL(url.ptr);
     } else {
         _ = sdl.SDL_OpenURL(url.ptr);
@@ -859,12 +860,12 @@ fn openUrl(url: [:0]const u8) void {
 const is_android = @import("builtin").abi.isAndroid();
 extern fn repeto_android_open_url(url: [*:0]const u8) bool;
 
-/// Tekrar noktaları: geçilen her eşik için küçük daire.
-/// Beş eşiğin hepsi gösterilir; geçilmeyenler soluk.
+/// Review dots: a small circle for each threshold passed.
+/// All five thresholds are shown; ones not yet passed are faded.
 fn dots(parent: ?*lv.lv_obj_t, record_date: i64, now: i64) void {
     const n = text.dotCount(record_date, now);
     if (n == 0) return;
-    // 5 nokta küçük bir çember üzerinde, tepeden saat yönünde (ilerleme ikonu gibi)
+    // 5 dots on a small circle, clockwise from the top (like a progress icon)
     const size = dp(24);
     const dot = dp(7);
     const r = lv.lv_obj_create(parent);
@@ -908,7 +909,7 @@ fn renderToday() void {
         showStickyMsg(.today, .info, "No reviews for today.");
         return;
     }
-    // Memo listesindeki gibi sık dizilen tek satırlık kartlar: metin | noktalar
+    // Tightly stacked one-line cards like in the Memo list: text | dots
     const rows = box(tab, lv.LV_FLEX_FLOW_COLUMN);
     lv.lv_obj_set_style_pad_row(rows, dp(6), 0);
     for (list) |m| {
@@ -918,14 +919,23 @@ fn renderToday() void {
         lv.lv_obj_set_style_pad_ver(c, dp(10), 0);
         lv.lv_obj_set_style_pad_column(c, dp(10), 0);
         const body = memoBody(c, a, m.body, "", hints);
-        lv.lv_obj_set_width(body, 1); // sabit genişlik; gerçek genişliği flex_grow belirler
+        lv.lv_obj_set_width(body, 1); // fixed width; flex_grow sets the real width
         lv.lv_obj_set_flex_grow(body, 1);
         dots(c, m.record_date, now);
+        // Tapping the card (or a link in it) counts as a review: no reminder today.
+        lv.lv_obj_add_flag(body, lv.LV_OBJ_FLAG_EVENT_BUBBLE);
+        _ = lv.lv_obj_add_event_cb(c, onTodayCardClicked, lv.LV_EVENT_CLICKED, @ptrFromInt(@as(usize, @intCast(m.id))));
+        if (refs.today_first_card == null) refs.today_first_card = c;
     }
 }
 
+fn onTodayCardClicked(e: ?*lv.lv_event_t) callconv(.c) void {
+    const id: i64 = @intCast(@intFromPtr(lv.lv_event_get_user_data(e)));
+    db.memoMarkReviewed(id, dbm.now()) catch dbError(.today);
+}
+
 // ---------------------------------------------------------------------------
-// Memo listesi
+// Memo list
 
 fn renderMemo() void {
     switch (memo_mode) {
@@ -966,11 +976,11 @@ fn renderMemoList() void {
     }
 
     const now = dbm.now();
-    // Kayıtlar sık dizilir: kartlar arası boşluk başlık kartlarından az.
+    // Records are stacked tightly: less gap than between header cards.
     const rows = box(tab, lv.LV_FLEX_FLOW_COLUMN);
     lv.lv_obj_set_style_pad_row(rows, dp(6), 0);
     for (list, 0..) |m, idx| {
-        // Tek satır: metin | tarih | noktalar | sil
+        // One line: text | date | dots | delete
         const c = card(rows);
         lv.lv_obj_set_flex_flow(c, lv.LV_FLEX_FLOW_ROW);
         lv.lv_obj_set_flex_align(c, lv.LV_FLEX_ALIGN_START, lv.LV_FLEX_ALIGN_CENTER, lv.LV_FLEX_ALIGN_CENTER);
@@ -978,10 +988,10 @@ fn renderMemoList() void {
         lv.lv_obj_set_style_pad_column(c, dp(10), 0);
 
         const body = memoBody(c, a, m.body, search_key, hints);
-        lv.lv_obj_set_width(body, 1); // sabit genişlik; gerçek genişliği flex_grow belirler
+        lv.lv_obj_set_width(body, 1); // fixed width; flex_grow sets the real width
         lv.lv_obj_set_flex_grow(body, 1);
 
-        // Tarih, önekler gibi göz ikonuyla açılır (varsayılan gizli)
+        // Date is shown with the eye icon, like prefixes (hidden by default)
         if (hints_visible) {
             var dbuf: [16]u8 = undefined;
             const date = muted(c, zfmt(a, "{s}", .{text.formatDate(&dbuf, m.record_date)}));
@@ -1036,7 +1046,7 @@ fn onMemoNew(_: ?*lv.lv_event_t) callconv(.c) void {
     renderMemoInsert();
 }
 
-// --- Silme onayı ---
+// --- Delete confirmation ---
 
 fn onMemoDelete(e: ?*lv.lv_event_t) callconv(.c) void {
     const id: i64 = @intCast(@intFromPtr(lv.lv_event_get_user_data(e)));
@@ -1067,7 +1077,7 @@ fn onMemoDeleteYes(e: ?*lv.lv_event_t) callconv(.c) void {
     renderMemoList();
 }
 
-/// Modal onay penceresi. Metinler LVGL tarafından kopyalanır.
+/// Modal confirm dialog. Texts are copied by LVGL.
 fn confirm(question: [*:0]const u8, detail: [*:0]const u8, on_yes: lv.lv_event_cb_t) void {
     const mb = lv.lv_msgbox_create(null);
     lv.lv_obj_set_width(mb, lv.lv_pct(88));
@@ -1091,7 +1101,7 @@ fn confirm(question: [*:0]const u8, detail: [*:0]const u8, on_yes: lv.lv_event_c
     _ = lv.lv_obj_add_event_cb(yes, on_yes, lv.LV_EVENT_CLICKED, mb);
     refs.confirm_yes_btn = yes;
 
-    // Alt bölümün yüksekliği LVGL'de sabit; büyük fontta butonlar sığmıyor.
+    // The footer height is fixed in LVGL; buttons don't fit with a large font.
     const footer = lv.lv_msgbox_get_footer(mb);
     lv.lv_obj_set_height(footer, lv.LV_SIZE_CONTENT);
     lv.lv_obj_set_style_pad_all(footer, dp(10), 0);
@@ -1114,12 +1124,12 @@ fn onConfirmCancel(e: ?*lv.lv_event_t) callconv(.c) void {
 }
 
 // ---------------------------------------------------------------------------
-// Memo ekleme
+// Memo insert
 
 var insert_counter: ?*lv.lv_obj_t = null;
 var insert_hints: []const dbm.Hint = &.{};
 
-/// Geri butonu + başlık satırı (formlar için)
+/// Back button + title row (for forms)
 fn formHeader(parent: ?*lv.lv_obj_t, title_text: [*:0]const u8, on_back: lv.lv_event_cb_t) struct { card: ?*lv.lv_obj_t, back: ?*lv.lv_obj_t } {
     const c = card(parent);
     const top = box(c, lv.LV_FLEX_FLOW_ROW);
@@ -1184,7 +1194,7 @@ fn onInsertBack(_: ?*lv.lv_event_t) callconv(.c) void {
     renderMemoList();
 }
 
-/// "as is" (user_data 0) ya da "önek:" butonları (user_data = hint sırası + 1)
+/// "as is" (user_data 0) or "prefix:" buttons (user_data = hint index + 1)
 fn onInsertSubmit(e: ?*lv.lv_event_t) callconv(.c) void {
     const idx = @intFromPtr(lv.lv_event_get_user_data(e));
     const typed = taText(refs.insert_ta);
@@ -1379,8 +1389,8 @@ fn renderInfo() void {
     }
 }
 
-/// Geri tuşu: açık onay penceresini kapatır, formdan listeye döner, diğer
-/// sekmelerden Today'e geçer. Yapılacak bir şey yoksa false döner.
+/// Back key: closes an open confirm dialog, returns from a form to its list,
+/// switches from other tabs to Today. Returns false if there is nothing to do.
 pub fn back() bool {
     if (lv.lv_obj_get_child_count(lv.lv_layer_top()) > 0) {
         lv.lv_obj_clean(lv.lv_layer_top());
@@ -1408,7 +1418,7 @@ pub fn back() bool {
     return false;
 }
 
-/// Sistem çubukları ve çentik için ekran kenarlarında boşluk (piksel).
+/// Padding at screen edges for system bars and the notch (pixels).
 pub fn setInsets(top: i32, bottom: i32, left: i32, right: i32) void {
     const scr = lv.lv_screen_active();
     lv.lv_obj_set_style_pad_top(scr, top, 0);
@@ -1417,7 +1427,7 @@ pub fn setInsets(top: i32, bottom: i32, left: i32, right: i32) void {
     lv.lv_obj_set_style_pad_right(scr, right, 0);
 }
 
-/// Test modu: o anki mesaj kutusunun metni (yoksa "")
+/// Test mode: text of the current message box ("" if none)
 pub fn currentMsg(tab: Tab) []const u8 {
     const l = msg_labels[@intFromEnum(tab)] orelse return "";
     if (msg_boxes[@intFromEnum(tab)]) |b| {

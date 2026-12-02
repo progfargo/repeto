@@ -1,11 +1,11 @@
-// Yerel kod (libmain.so, libSDL3.so) Zig ile derlenir: android/build_native.sh
-// Gradle sadece SDL'in Java tarafını derleyip .so dosyalarını APK'ya paketler.
+// Native code (libmain.so, libSDL3.so) is built with Zig: android/build_native.sh
+// Gradle only compiles SDL's Java side and packages the .so files into the APK.
 plugins {
     id 'com.android.application'
 }
 
-// Release imzası: anahtar ve şifre depo dışında durur. Dosya yoksa release
-// APK imzasız üretilir; debug derleme bundan etkilenmez.
+// Release signing: the key and password live outside the repo. If the file is
+// missing, the release APK is built unsigned; debug builds are unaffected.
 def signingProps = new Properties()
 def signingFile = new File(System.getProperty("user.home"), ".config/repeto/signing/keystore.properties")
 if (signingFile.exists()) {
@@ -13,7 +13,7 @@ if (signingFile.exists()) {
 }
 
 android {
-    namespace = "org.libsdl.app"   // SDL Java sınıflarının paketi
+    namespace = "org.libsdl.app"   // package of the SDL Java classes
     compileSdkVersion 35
     defaultConfig {
         applicationId "repeat.on.time"

@@ -1,25 +1,39 @@
 package repeat.on.time;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
 import android.provider.Browser;
 
 import org.libsdl.app.SDLActivity;
 
 /**
- * Uygulamanın Android girişi. SDL'in kendi dosyalarını değiştirmemek için
- * Android'e özgü ihtiyaçlar bu sınıfa eklenir; SDL güncellenince bu dosya
- * olduğu gibi kalır. C tarafı (src/android_helpers.c) buradaki statik
- * metotları JNI ile çağırır.
+ * The app's Android entry point. SDL's own files are left untouched: anything
+ * Android-specific goes into this class, so it stays as it is when SDL is
+ * updated. The C side (src/android_helpers.c) calls the static methods here
+ * through JNI.
  */
 public class RepetoActivity extends SDLActivity {
 
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        // Review reminders (ReminderReceiver) need the notification permission on Android 13+.
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
+        }
+        ReminderReceiver.schedule(this);
+    }
+
     /**
-     * Linki tarayıcıda açar. SDL_OpenURL her linki ayrı bir görevde
-     * (FLAG_ACTIVITY_MULTIPLE_TASK | NEW_DOCUMENT) açtığı için her seferinde
-     * yeni bir tarayıcı penceresi oluşuyordu. Burada açık tarayıcı kullanılır;
-     * EXTRA_APPLICATION_ID'yi destekleyen tarayıcılar bu uygulamadan gelen
-     * linkleri aynı sekmede açar.
+     * Opens a link in the browser. SDL_OpenURL opens every link in a separate
+     * task (FLAG_ACTIVITY_MULTIPLE_TASK | NEW_DOCUMENT), which made a new
+     * browser window each time. This uses the open browser instead; browsers
+     * that support EXTRA_APPLICATION_ID open links from this app in the same tab.
      */
     public static boolean openUrl(String url) {
         try {

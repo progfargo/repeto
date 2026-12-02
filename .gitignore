@@ -1,7 +1,7 @@
-# Zig derleme çıktıları ve önbelleği
+# Zig build output and cache
 .zig-cache/
 zig-out/
-# build.zig.zon'daki bağımlılıklar (zig build yeniden indirir)
+# Dependencies from build.zig.zon (zig build fetches them again)
 zig-pkg/
 
 # Android
