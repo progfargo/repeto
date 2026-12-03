@@ -10,9 +10,10 @@ pub const about = [_][*:0]const u8{
     "Hey there!",
     "Ever read something brilliant, nodded along, and then completely forgot it two days later? Yeah, us too. That's why we built repeto.",
     "repeto is a simple tool based on spaced repetition \u{2014} a learning technique backed by decades of research in memory and learning science. The idea is straightforward: you don't need to review something every single day. You just need to review it at the right time, right before your brain is about to forget it.",
-    "Here's how it works: when you learn something new, repeto reminds you to revisit it after 3 days, then 9 days, 1 month, and finally 2 months. Each review strengthens the memory, making it stick a little longer each time. By the fourth review, the information is considered consolidated in long-term memory.",
+    "Here's how it works: the day you add something counts as your first encounter. repeto then brings it back after 3 days, 9 days, 1 month, and finally 2 months. Each review strengthens the memory, making it stick a little longer each time. By the fifth encounter, the information is well on its way into long-term memory.",
     "The science behind this is called the \"forgetting curve,\" discovered by Hermann Ebbinghaus in 1885. He showed that memories fade exponentially \u{2014} but a well-timed review resets the curve and makes the memory more durable. Each review signals to the brain that the information is important, and the forgetting curve gradually flattens. After a few well-timed reviews, you can retain the material for months or even years.",
     "The key insight? Infrequent but well-timed review is far more effective than frequent but random review. The approach of \"I'll review in the evening what I read this morning\" doesn't work \u{2014} the intervals need to be genuinely long.",
+    "The idea comes from Derek Sivers' article \"Memorizing a programming language using spaced repetition software\" (sive.rs/srs).",
     "We didn't try to build the fanciest app out there. repeto is minimal, fast, and gets out of your way. Add what you've learned, and let repeto handle the timing. That's it.",
     "Happy learning!",
 };
@@ -34,11 +35,11 @@ pub const faq = [_]Faq{
     },
     .{
         .q = "Is repeto free?",
-        .a = "Yes, repeto is completely free to use.",
+        .a = "Yes. repeto is free and open source (MIT License), with no ads and no account.",
     },
     .{
         .q = "How often will repeto remind me to review?",
-        .a = "repeto follows a schedule based on research: 3 days after learning, then 9 days, 1 month, and finally 2 months. By the fourth review, the information is typically locked into your long-term memory.",
+        .a = "The day you add a memo is your first encounter. After that it comes back 3 days, 9 days, 1 month and 2 months later: five encounters in all, at growing intervals.",
     },
     .{
         .q = "What kind of things can I learn with repeto?",
@@ -46,7 +47,7 @@ pub const faq = [_]Faq{
     },
     .{
         .q = "What is the forgetting curve?",
-        .a = "The forgetting curve shows how quickly we forget new information. Without review, we can lose up to 70% of what we learned within 24 hours. Spaced repetition fights this by timing your reviews just before you are about to forget.",
+        .a = "The forgetting curve shows how quickly we forget new information when we don't review it: fast at first, then more slowly. Spaced repetition fights this by timing your reviews just before you are about to forget.",
     },
     .{
         .q = "How is repeto different from Anki or Quizlet?",
@@ -54,7 +55,31 @@ pub const faq = [_]Faq{
     },
     .{
         .q = "How much time do I need per day?",
-        .a = "Most users spend about 10-20 minutes a day on reviews. The key is consistency \u{2014} a short daily session is far more effective than long, irregular study sessions.",
+        .a = "Only a few minutes, depending on how much you add. Derek Sivers, whose article inspired repeto, spends about 20 minutes a day. The key is consistency \u{2014} a short daily session is far more effective than long, irregular study sessions.",
+    },
+    .{
+        .q = "What does the Today page show?",
+        .a = "The memos due for review today: the ones you added 3, 9, 30 or 60 days ago. The five dots on each card stand for the day you added it and the four review days; the filled ones have passed. Tap a card once you have reviewed it, and repeto won't remind you of it again today.",
+    },
+    .{
+        .q = "How do reminders work?",
+        .a = "Between 09:00 and 22:00, repeto checks every 10 minutes for a memo due today that you haven't reviewed yet, and sends a notification for it. So your reviews come one at a time, spread over the day. Tapping the notification opens the memo's link, or repeto if the memo has no link.",
+    },
+    .{
+        .q = "Why don't my reminders arrive?",
+        .a = "Some phones stop apps to save battery, and a stopped app can't send reminders until you open it again. Allow auto-start or background activity for repeto in your phone's settings (on TCL phones: Smart Manager > Auto-start), lock repeto in the recent apps screen if your phone offers it, and don't swipe it away there. Also check that notifications are allowed for repeto.",
+    },
+    .{
+        .q = "What happens to old memos?",
+        .a = "A memo is deleted automatically 61 days after you added it, once its last review is behind it. If you want to keep something for good, write it down somewhere else too.",
+    },
+    .{
+        .q = "Where are my memos stored?",
+        .a = "Only on your phone. repeto needs no internet connection and no account, and sends nothing anywhere. There is no backup either: if you uninstall repeto, your memos are gone.",
+    },
+    .{
+        .q = "How long can a memo be?",
+        .a = "Up to 250 characters. Keep each memo to one small fact: short memos are easier to review.",
     },
     .{
         .q = "How do hints work?",
