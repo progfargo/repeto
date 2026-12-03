@@ -675,9 +675,9 @@ fn runTest() !void {
     try expectMsg(.hint, "Record has been deleted.");
     shot("09_hint_deleted");
 
-    // Today: records 1, 3, 7, 14 and 30 days old (directly into the database)
+    // Today: records 3, 9, 30 and 60 days old (directly into the database)
     const today0 = dbm.localDayStart(dbm.now());
-    const ages = [_]i64{ 1, 3, 7, 14, 30, 2 }; // the 2-day-old one must not appear
+    const ages = [_]i64{ 3, 9, 30, 60, 1, 2 }; // the 1- and 2-day-old ones must not appear
     for (ages) |d| {
         var buf: [64]u8 = undefined;
         try db.memoInsertAt(try std.fmt.bufPrint(&buf, "{d} days ago: time to review", .{d}), today0 - d * 86400);
@@ -688,7 +688,7 @@ fn runTest() !void {
     try tap(ui.tabButton(.today));
     const today_list = try db.memoToday(std.heap.page_allocator, dbm.now());
     defer dbm.freeMemos(std.heap.page_allocator, today_list);
-    if (today_list.len != 6) {
+    if (today_list.len != 5) {
         std.debug.print("test: FAIL, today list has {d} records\n", .{today_list.len});
         return error.TestFailed;
     }

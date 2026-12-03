@@ -188,12 +188,14 @@ pub fn inReminderHours(hour: i32) bool {
     return hour >= 9 and hour < 22;
 }
 
-/// How many of the 1, 3, 7, 14 and 30 day thresholds have passed.
+/// Review days, counted from the day the memo is added.
+pub const review_days = [_]i64{ 3, 9, 30, 60 };
+
+/// Encounters so far: the day the memo was added, plus each review day passed.
 pub fn dotCount(record_date: i64, now: i64) usize {
     const days = @divTrunc(now - record_date, 86400);
-    const thresholds = [_]i64{ 1, 3, 7, 14, 30 };
-    var n: usize = 0;
-    for (thresholds) |th| {
+    var n: usize = 1;
+    for (review_days) |th| {
         if (days >= th) n += 1;
     }
     return n;
@@ -288,10 +290,12 @@ test "reminderText: prefix removed, first link taken" {
 
 test "dotCount" {
     const d = 86400;
-    try testing.expectEqual(0, dotCount(100 * d, 100 * d));
-    try testing.expectEqual(1, dotCount(99 * d, 100 * d));
+    try testing.expectEqual(1, dotCount(100 * d, 100 * d));
+    try testing.expectEqual(1, dotCount(98 * d, 100 * d));
     try testing.expectEqual(2, dotCount(97 * d, 100 * d));
-    try testing.expectEqual(3, dotCount(93 * d, 100 * d));
-    try testing.expectEqual(4, dotCount(86 * d, 100 * d));
-    try testing.expectEqual(5, dotCount(70 * d, 100 * d));
+    try testing.expectEqual(2, dotCount(92 * d, 100 * d));
+    try testing.expectEqual(3, dotCount(91 * d, 100 * d));
+    try testing.expectEqual(4, dotCount(70 * d, 100 * d));
+    try testing.expectEqual(4, dotCount(41 * d, 100 * d));
+    try testing.expectEqual(5, dotCount(40 * d, 100 * d));
 }

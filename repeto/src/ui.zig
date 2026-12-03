@@ -934,12 +934,12 @@ fn openUrl(url: [:0]const u8) void {
 const is_android = @import("builtin").abi.isAndroid();
 extern fn repeto_android_open_url(url: [*:0]const u8) bool;
 
-/// Review dots: a small circle for each threshold passed.
-/// All five thresholds are shown; ones not yet passed are faded.
+/// Encounter dots: the day the memo was added, then each review day.
+/// All five are shown; ones not yet reached are faded.
 fn dots(parent: ?*lv.lv_obj_t, record_date: i64, now: i64) void {
     const n = text.dotCount(record_date, now);
-    if (n == 0) return;
-    // 5 dots on a small circle, clockwise from the top (like a progress icon)
+    const total = text.review_days.len + 1;
+    // One dot per encounter on a small circle, clockwise from the top (like a progress icon)
     const size = dp(24);
     const dot = dp(7);
     const r = lv.lv_obj_create(parent);
@@ -947,8 +947,9 @@ fn dots(parent: ?*lv.lv_obj_t, record_date: i64, now: i64) void {
     lv.lv_obj_set_size(r, size, size);
     lv.lv_obj_remove_flag(r, lv.LV_OBJ_FLAG_SCROLLABLE);
     const center: f32 = @as(f32, @floatFromInt(size - dot)) / 2.0;
-    for (0..5) |i| {
-        const angle = (-90.0 + @as(f32, @floatFromInt(i)) * 72.0) * std.math.pi / 180.0;
+    const step: f32 = 360.0 / @as(f32, @floatFromInt(total));
+    for (0..total) |i| {
+        const angle = (-90.0 + @as(f32, @floatFromInt(i)) * step) * std.math.pi / 180.0;
         const d = lv.lv_obj_create(r);
         lv.lv_obj_remove_style_all(d);
         lv.lv_obj_set_size(d, dot, dot);

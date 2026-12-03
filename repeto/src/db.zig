@@ -9,7 +9,7 @@ pub const Error = error{SqliteError};
 pub const memo_max_runes = 250;
 pub const page_len = 30;
 const day: i64 = 86400;
-const expire_seconds: i64 = 31 * day;
+const expire_seconds: i64 = 61 * day;
 
 pub const Memo = struct {
     id: i64,
@@ -273,16 +273,16 @@ pub const Db = struct {
         return st.memoList(gpa);
     }
 
-    /// Memos added 1, 3, 7, 14 and 30 days ago.
+    /// Memos added 3, 9, 30 and 60 days ago.
     pub fn memoToday(db: *Db, gpa: std.mem.Allocator, t: i64) ![]Memo {
         const today = localDayStart(t);
         var st = try Stmt.prepare(db,
             \\select memoId, recordDate, body from memo
-            \\where recordDate in (?, ?, ?, ?, ?)
+            \\where recordDate in (?, ?, ?, ?)
             \\order by recordDate asc
         );
         defer st.finalize();
-        const offsets = [_]i64{ 1, 3, 7, 14, 30 };
+        const offsets = [_]i64{ 3, 9, 30, 60 };
         for (offsets, 1..) |n, i| try st.bindInt(@intCast(i), today - n * day);
         return st.memoList(gpa);
     }
@@ -305,14 +305,14 @@ pub const Db = struct {
         const m = blk: {
             var st = try Stmt.prepare(db,
                 \\select memoId, recordDate, body from memo
-                \\where recordDate in (?, ?, ?, ?, ?) and remindedDay != ?
+                \\where recordDate in (?, ?, ?, ?) and remindedDay != ?
                 \\order by recordDate asc, memoId asc
                 \\limit 1
             );
             defer st.finalize();
-            const offsets = [_]i64{ 1, 3, 7, 14, 30 };
+            const offsets = [_]i64{ 3, 9, 30, 60 };
             for (offsets, 1..) |n, i| try st.bindInt(@intCast(i), today - n * day);
-            try st.bindInt(6, today);
+            try st.bindInt(offsets.len + 1, today);
             if (!try st.step()) break :blk null;
             break :blk try st.memo(gpa);
         };
@@ -324,7 +324,7 @@ pub const Db = struct {
         return m;
     }
 
-    /// Deletes memos older than 31 days.
+    /// Deletes memos older than 61 days.
     pub fn memoDeleteExpired(db: *Db, t: i64) Error!void {
         var st = try Stmt.prepare(db, "delete from memo where recordDate < ?");
         defer st.finalize();
@@ -564,22 +564,22 @@ test "memo delete and get" {
     try testing.expect((try db.memoGet(gpa, id)) == null);
 }
 
-test "today list 1-3-7-14-30 days" {
+test "today list 3-9-30-60 days" {
     const gpa = testing.allocator;
     var db = try testDb();
     defer db.close();
 
     const t = now();
     const today = localDayStart(t);
-    const all_days = [_]i64{ 0, 1, 2, 3, 7, 10, 14, 30, 31 };
+    const all_days = [_]i64{ 0, 1, 2, 3, 7, 9, 10, 14, 30, 31, 60, 61 };
     for (all_days) |n| {
         var buf: [16]u8 = undefined;
         try db.memoInsertAt(try std.fmt.bufPrint(&buf, "{d}", .{n}), today - n * day);
     }
     const list = try db.memoToday(gpa, t);
     defer freeMemos(gpa, list);
-    try testing.expectEqual(5, list.len);
-    const expected = [_][]const u8{ "30", "14", "7", "3", "1" }; // oldest to newest
+    try testing.expectEqual(4, list.len);
+    const expected = [_][]const u8{ "60", "30", "9", "3" }; // oldest to newest
     for (expected, list) |e, m| try testing.expectEqualStrings(e, m.body);
 }
 
@@ -589,25 +589,25 @@ test "reminder: once a day, reviewed card is skipped" {
     defer db.close();
     const t = now();
     const today = localDayStart(t);
-    try db.memoInsertAt("one", today - 1 * day);
     try db.memoInsertAt("three", today - 3 * day);
-    try db.memoInsertAt("two", today - 2 * day); // not a review day today
+    try db.memoInsertAt("nine", today - 9 * day);
+    try db.memoInsertAt("one", today - 1 * day); // not a review day today
 
     // A card tapped in Today is not reminded.
     const list = try db.memoToday(gpa, t);
     defer freeMemos(gpa, list);
-    try testing.expectEqualStrings("three", list[0].body);
+    try testing.expectEqualStrings("nine", list[0].body);
     try db.memoMarkReviewed(list[0].id, t);
 
     const m = (try db.memoNextReminder(gpa, t)).?;
     defer freeMemo(gpa, m);
-    try testing.expectEqualStrings("one", m.body);
+    try testing.expectEqualStrings("three", m.body);
     try testing.expectEqual(null, try db.memoNextReminder(gpa, t));
 
-    // Two days later "one" (day 3) is due again.
-    const m2 = (try db.memoNextReminder(gpa, t + 2 * day)).?;
+    // Six days later "three" (day 9) is due again.
+    const m2 = (try db.memoNextReminder(gpa, t + 6 * day)).?;
     defer freeMemo(gpa, m2);
-    try testing.expectEqualStrings("one", m2.body);
+    try testing.expectEqualStrings("three", m2.body);
 }
 
 test "remindedDay column is added to old database" {
@@ -620,12 +620,12 @@ test "remindedDay column is added to old database" {
     try db.memoMarkReviewed(1, now());
 }
 
-test "memos older than 31 days are deleted" {
+test "memos older than 61 days are deleted" {
     var db = try testDb();
     defer db.close();
     const t = now();
-    try db.memoInsertAt("old", t - 32 * day);
-    try db.memoInsertAt("new", t - 30 * day);
+    try db.memoInsertAt("old", t - 62 * day);
+    try db.memoInsertAt("new", t - 60 * day);
     try db.memoDeleteExpired(t);
     try testing.expectEqual(1, try db.memoCount(""));
 }
