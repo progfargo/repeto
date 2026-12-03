@@ -8,7 +8,6 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Browser;
@@ -34,29 +33,20 @@ public class ReminderReceiver extends BroadcastReceiver {
     private static final long INTERVAL_MS = 10 * 60 * 1000;
     private static final String CHANNEL = "reviews";
 
-    /**
-     * "memoId\0text\0link" (UTF-8), or null when there is nothing to remind.
-     * anyHour skips the daytime window (test copy). src/android_helpers.c
-     */
-    private static native byte[] nextReminder(String dbPath, boolean anyHour);
+    /** "memoId\0text\0link" (UTF-8), or null when there is nothing to remind. src/android_helpers.c */
+    private static native byte[] nextReminder(String dbPath);
 
     private static boolean loaded = false;
 
-    /** The debuggable test copy (debug build): checks every minute, at any hour. */
-    private static boolean isTestCopy(Context ctx) {
-        return (ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-    }
-
     /** Sets the next check (replacing a pending one). */
     public static void schedule(Context ctx) {
-        long delayMs = isTestCopy(ctx) ? 60 * 1000 : INTERVAL_MS;
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         Intent i = new Intent(ctx, ReminderReceiver.class);
         PendingIntent pi = PendingIntent.getBroadcast(ctx, 0, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         // Exact alarms need a permission; a few minutes of drift is fine.
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + delayMs, pi);
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + INTERVAL_MS, pi);
     }
 
     @Override
@@ -71,7 +61,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 System.loadLibrary("main");
                 loaded = true;
             }
-            byte[] r = nextReminder(ctx.getFilesDir().getAbsolutePath() + "/repeto.db", isTestCopy(ctx));
+            byte[] r = nextReminder(ctx.getFilesDir().getAbsolutePath() + "/repeto.db");
             if (r == null) return;
             String[] parts = new String(r, StandardCharsets.UTF_8).split("\0", -1);
             if (parts.length != 3) return;

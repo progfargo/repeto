@@ -773,9 +773,9 @@ fn runTest() !void {
 /// for review today that has not been reminded yet and marks it as reminded.
 /// The text and link ("" if none) are written to the buffers as
 /// null-terminated strings. Returns 1 if there is a reminder, 0 if not, -1 on error.
-export fn repeto_next_reminder(path: [*:0]const u8, any_hour: bool, id: *i64, text_buf: [*]u8, text_cap: usize, url_buf: [*]u8, url_cap: usize) c_int {
+export fn repeto_next_reminder(path: [*:0]const u8, id: *i64, text_buf: [*]u8, text_cap: usize, url_buf: [*]u8, url_cap: usize) c_int {
     const t = dbm.now();
-    if (!any_hour and !textm.inReminderHours(dbm.localHour(t))) return 0;
+    if (!textm.inReminderHours(dbm.localHour(t))) return 0;
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     const a = arena.allocator();
