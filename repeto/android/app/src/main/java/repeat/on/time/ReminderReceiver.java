@@ -101,7 +101,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent pi = PendingIntent.getActivity(ctx, (int) memoId, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        b.setSmallIcon(android.R.drawable.ic_popup_reminder)
+        b.setSmallIcon(org.libsdl.app.R.drawable.ic_notification)
                 .setContentTitle("Time to review")
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
