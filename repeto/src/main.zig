@@ -680,9 +680,9 @@ fn runTest() !void {
     const ages = [_]i64{ 3, 9, 30, 60, 1, 2 }; // the 1- and 2-day-old ones must not appear
     for (ages) |d| {
         var buf: [64]u8 = undefined;
-        try db.memoInsertAt(try std.fmt.bufPrint(&buf, "{d} days ago: time to review", .{d}), today0 - d * 86400);
+        try db.memoInsertAt(try std.fmt.bufPrint(&buf, "{d} days ago: time to review", .{d}), dbm.localDayStartBefore(today0, d));
     }
-    try db.memoInsertAt("wiki: Zig (programming language)", today0 - 3 * 86400);
+    try db.memoInsertAt("wiki: Zig (programming language)", dbm.localDayStartBefore(today0, 3));
     try tap(ui.tabButton(.info));
     shot("11_info");
     try tap(ui.tabButton(.today));

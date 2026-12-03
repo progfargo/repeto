@@ -193,10 +193,9 @@ pub const review_days = [_]i64{ 3, 9, 30, 60 };
 
 /// Encounters so far: the day the memo was added, plus each review day passed.
 pub fn dotCount(record_date: i64, now: i64) usize {
-    const days = @divTrunc(now - record_date, 86400);
     var n: usize = 1;
     for (review_days) |th| {
-        if (days >= th) n += 1;
+        if (record_date <= db.localDayStartBefore(now, th)) n += 1;
     }
     return n;
 }
@@ -289,13 +288,18 @@ test "reminderText: prefix removed, first link taken" {
 }
 
 test "dotCount" {
-    const d = 86400;
-    try testing.expectEqual(1, dotCount(100 * d, 100 * d));
-    try testing.expectEqual(1, dotCount(98 * d, 100 * d));
-    try testing.expectEqual(2, dotCount(97 * d, 100 * d));
-    try testing.expectEqual(2, dotCount(92 * d, 100 * d));
-    try testing.expectEqual(3, dotCount(91 * d, 100 * d));
-    try testing.expectEqual(4, dotCount(70 * d, 100 * d));
-    try testing.expectEqual(4, dotCount(41 * d, 100 * d));
-    try testing.expectEqual(5, dotCount(40 * d, 100 * d));
+    const now = db.now();
+    const ago = struct {
+        fn f(t: i64, days: i64) i64 {
+            return db.localDayStartBefore(t, days);
+        }
+    }.f;
+    try testing.expectEqual(1, dotCount(ago(now, 0), now));
+    try testing.expectEqual(1, dotCount(ago(now, 2), now));
+    try testing.expectEqual(2, dotCount(ago(now, 3), now));
+    try testing.expectEqual(2, dotCount(ago(now, 8), now));
+    try testing.expectEqual(3, dotCount(ago(now, 9), now));
+    try testing.expectEqual(4, dotCount(ago(now, 30), now));
+    try testing.expectEqual(4, dotCount(ago(now, 59), now));
+    try testing.expectEqual(5, dotCount(ago(now, 60), now));
 }

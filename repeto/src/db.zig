@@ -71,6 +71,21 @@ pub fn localDayStart(t: i64) i64 {
     return @intCast(c.mktime(&tm));
 }
 
+/// Start of the local day `days` calendar days before the day containing t.
+/// Counted on the calendar, not in 24-hour steps: a day with a daylight
+/// saving change is 23 or 25 hours long.
+pub fn localDayStartBefore(t: i64, days: i64) i64 {
+    var tt: c.time_t = @intCast(t);
+    var tm: c.struct_tm = undefined;
+    _ = c.localtime_r(&tt, &tm);
+    tm.tm_mday -= @intCast(days);
+    tm.tm_hour = 0;
+    tm.tm_min = 0;
+    tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    return @intCast(c.mktime(&tm));
+}
+
 pub const Date = struct { day: u8, month: u8, year: i32 };
 
 /// Local hour of the given time (0–23).
@@ -275,7 +290,6 @@ pub const Db = struct {
 
     /// Memos added 3, 9, 30 and 60 days ago.
     pub fn memoToday(db: *Db, gpa: std.mem.Allocator, t: i64) ![]Memo {
-        const today = localDayStart(t);
         var st = try Stmt.prepare(db,
             \\select memoId, recordDate, body from memo
             \\where recordDate in (?, ?, ?, ?)
@@ -283,7 +297,7 @@ pub const Db = struct {
         );
         defer st.finalize();
         const offsets = [_]i64{ 3, 9, 30, 60 };
-        for (offsets, 1..) |n, i| try st.bindInt(@intCast(i), today - n * day);
+        for (offsets, 1..) |n, i| try st.bindInt(@intCast(i), localDayStartBefore(t, n));
         return st.memoList(gpa);
     }
 
@@ -311,7 +325,7 @@ pub const Db = struct {
             );
             defer st.finalize();
             const offsets = [_]i64{ 3, 9, 30, 60 };
-            for (offsets, 1..) |n, i| try st.bindInt(@intCast(i), today - n * day);
+            for (offsets, 1..) |n, i| try st.bindInt(@intCast(i), localDayStartBefore(t, n));
             try st.bindInt(offsets.len + 1, today);
             if (!try st.step()) break :blk null;
             break :blk try st.memo(gpa);
@@ -570,11 +584,10 @@ test "today list 3-9-30-60 days" {
     defer db.close();
 
     const t = now();
-    const today = localDayStart(t);
     const all_days = [_]i64{ 0, 1, 2, 3, 7, 9, 10, 14, 30, 31, 60, 61 };
     for (all_days) |n| {
         var buf: [16]u8 = undefined;
-        try db.memoInsertAt(try std.fmt.bufPrint(&buf, "{d}", .{n}), today - n * day);
+        try db.memoInsertAt(try std.fmt.bufPrint(&buf, "{d}", .{n}), localDayStartBefore(t, n));
     }
     const list = try db.memoToday(gpa, t);
     defer freeMemos(gpa, list);
@@ -618,6 +631,50 @@ test "remindedDay column is added to old database" {
     try db.exec("INSERT INTO memo(recordDate, body) VALUES (0, 'old')");
     try db.initSchema();
     try db.memoMarkReviewed(1, now());
+}
+
+/// Local midnight of the given date in the current time zone.
+fn testMidnight(year: c_int, month: c_int, mday: c_int) i64 {
+    var tm = std.mem.zeroes(c.struct_tm);
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = mday;
+    tm.tm_isdst = -1;
+    return @intCast(c.mktime(&tm));
+}
+
+test "review days across a daylight saving change" {
+    const gpa = testing.allocator;
+    var db = try testDb();
+    defer db.close();
+    const old_tz = c.getenv("TZ");
+    const saved: ?[:0]u8 = if (old_tz) |p| try gpa.dupeSentinel(u8, std.mem.span(p), 0) else null;
+    defer {
+        if (saved) |s| {
+            _ = c.setenv("TZ", s.ptr, 1);
+            gpa.free(s);
+        } else _ = c.unsetenv("TZ");
+        c.tzset();
+    }
+    _ = c.setenv("TZ", "Europe/Berlin", 1);
+    c.tzset();
+
+    // Clocks went forward on 29.03.2026: that day had 23 hours.
+    try db.memoInsertAt("spring", testMidnight(2026, 3, 27));
+    // Clocks went back on 25.10.2026: that day had 25 hours.
+    try db.memoInsertAt("autumn", testMidnight(2026, 10, 24));
+
+    const noon_spring = testMidnight(2026, 3, 30) + 12 * 3600;
+    const l1 = try db.memoToday(gpa, noon_spring);
+    defer freeMemos(gpa, l1);
+    try testing.expectEqual(1, l1.len);
+    try testing.expectEqualStrings("spring", l1[0].body);
+
+    const noon_autumn = testMidnight(2026, 10, 27) + 12 * 3600;
+    const l2 = try db.memoToday(gpa, noon_autumn);
+    defer freeMemos(gpa, l2);
+    try testing.expectEqual(1, l2.len);
+    try testing.expectEqualStrings("autumn", l2[0].body);
 }
 
 test "memos older than 61 days are deleted" {
@@ -709,7 +766,7 @@ test "no leaks on allocation failures" {
     var db = try testDb();
     defer db.close();
     const today = localDayStart(now());
-    for (0..5) |i| try db.memoInsertAt("today's memo", today - @as(i64, if (i % 2 == 0) 1 else 3) * day);
+    for (0..5) |i| try db.memoInsertAt("today's memo", localDayStartBefore(today, if (i % 2 == 0) 3 else 9));
     try db.hintInsert("a", "{raw}", "x");
     try db.hintInsert("b", "https://b/{q}", "y");
     try db.hintInsert("c", "https://c/{q}", "z");
