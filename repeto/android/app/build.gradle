@@ -47,4 +47,10 @@ android {
     lint {
         abortOnError = false
     }
+    // APK file name: repeto-<version>.apk (debug builds: repeto-<version>-debug.apk)
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach {
+            outputFileName = "repeto-${variant.versionName}${variant.buildType.name == 'release' ? '' : '-debug'}.apk"
+        }
+    }
 }
