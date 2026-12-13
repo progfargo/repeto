@@ -82,6 +82,13 @@ var top_btns: [tab_count]?*lv.lv_obj_t = @splat(null);
 /// Event messages disappear after this time; messages describing the page state stay (showStickyMsg).
 pub var msg_timeout_ms: u32 = 10_000;
 
+/// Tabs visited before the current one, oldest first: the back button returns
+/// to them in reverse order. When full, the oldest is dropped.
+var tab_history: [32]Tab = undefined;
+var tab_history_len: usize = 0;
+/// The tab last shown; set on every tab change.
+var shown_tab: Tab = .memo;
+
 /// Whether "prefix: " parts are shown (hidden by default)
 var hints_visible = false;
 
@@ -107,6 +114,7 @@ var pending_msg: [tab_count]?PendingMsg = @splat(null);
 pub const Refs = struct {
     today_first_card: ?*lv.lv_obj_t = null,
     memo_new_btn: ?*lv.lv_obj_t = null,
+    memo_paste_btn: ?*lv.lv_obj_t = null,
     memo_search_ta: ?*lv.lv_obj_t = null,
     memo_search_btn: ?*lv.lv_obj_t = null,
     memo_next_btn: ?*lv.lv_obj_t = null,
@@ -168,7 +176,7 @@ pub fn init(allocator: Allocator, database: *dbm.Db, ui_scale: f32) !void {
     gpa = allocator;
     db = database;
     for (&arenas) |*a| a.* = std.heap.ArenaAllocator.init(gpa);
-    try build(ui_scale, .today);
+    try build(ui_scale, .memo);
 }
 
 /// When the screen scale changes (window moved to a monitor with a different DPI etc.)
@@ -222,6 +230,7 @@ fn build(ui_scale: f32, active: Tab) !void {
     _ = lv.lv_obj_add_event_cb(tabview, onTabChanged, lv.LV_EVENT_VALUE_CHANGED, null);
 
     lv.lv_tabview_set_active(tabview, @intFromEnum(active), false);
+    shown_tab = active;
     renderTab(active);
 }
 
@@ -248,7 +257,22 @@ fn renderTab(tab: Tab) void {
 }
 
 fn onTabChanged(_: ?*lv.lv_event_t) callconv(.c) void {
-    renderTab(activeTab());
+    const tab = activeTab();
+    if (tab != shown_tab) {
+        if (tab_history_len == tab_history.len) {
+            std.mem.copyForwards(Tab, tab_history[0 .. tab_history.len - 1], tab_history[1..]);
+            tab_history_len -= 1;
+        }
+        tab_history[tab_history_len] = shown_tab;
+        tab_history_len += 1;
+        shown_tab = tab;
+    }
+    renderTab(tab);
+}
+
+/// Test mode: the active tab
+pub fn currentTab() Tab {
+    return activeTab();
 }
 
 // ---------------------------------------------------------------------------
@@ -267,6 +291,7 @@ fn beginTab(tab: Tab) Allocator {
         .today => refs.today_first_card = null,
         .memo => {
             refs.memo_new_btn = null;
+            refs.memo_paste_btn = null;
             refs.memo_search_ta = null;
             refs.memo_search_btn = null;
             refs.memo_next_btn = null;
@@ -1037,6 +1062,7 @@ fn renderMemoList() void {
     const total_all = db.memoCount("") catch return dbError(.memo);
     const h = header(tab, "Memos", zfmt(a, "Total memos: {d}", .{total_all}));
     hintsToggle(h.actions);
+    refs.memo_paste_btn = iconButton(h.actions, lv.LV_SYMBOL_PASTE, onMemoPaste, null, false);
     refs.memo_new_btn = button(h.actions, lv.LV_SYMBOL_PLUS ++ " New", onMemoNew, null);
 
     const search = box(h.card, lv.LV_FLEX_FLOW_ROW);
@@ -1123,6 +1149,23 @@ fn onMemoNext(_: ?*lv.lv_event_t) callconv(.c) void {
 fn onMemoNew(_: ?*lv.lv_event_t) callconv(.c) void {
     memo_mode = .insert;
     renderMemoInsert();
+}
+
+/// Saves the clipboard text as a new memo.
+fn onMemoPaste(_: ?*lv.lv_event_t) callconv(.c) void {
+    const clip = sdl.SDL_GetClipboardText() orelse return showMsg(.memo, .warning, "The clipboard is empty.");
+    defer sdl.SDL_free(clip);
+    const body = std.mem.trim(u8, std.mem.span(clip), " \t\r\n");
+    db.memoInsert(body) catch |err| {
+        switch (err) {
+            error.Empty => showMsg(.memo, .warning, "The clipboard is empty."),
+            error.SqliteError => dbError(.memo),
+        }
+        return;
+    };
+    setPendingMsg(.memo, .success, "Record has been saved.");
+    page_no = 1;
+    renderMemoList();
 }
 
 // --- Delete confirmation ---
@@ -1495,9 +1538,13 @@ pub fn back() bool {
         },
         else => {},
     }
-    if (activeTab() != .today) {
-        lv.lv_tabview_set_active(tabview, @intFromEnum(Tab.today), false);
-        renderToday();
+    // Back to the tab this one was opened from
+    if (tab_history_len > 0) {
+        tab_history_len -= 1;
+        const tab = tab_history[tab_history_len];
+        lv.lv_tabview_set_active(tabview, @intFromEnum(tab), false);
+        shown_tab = tab;
+        renderTab(tab);
         return true;
     }
     return false;

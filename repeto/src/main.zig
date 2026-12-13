@@ -568,7 +568,21 @@ fn runTest() !void {
     settle();
     const start = try db.memoCount("");
     std.debug.print("test: initial RSS {d} kB, memo {d}\n", .{ rssKb(), start });
-    shot("01_today_empty");
+    shot("01_start");
+
+    // Back button: returns to the tab each one was opened from, then exits
+    try tap(ui.tabButton(.hint));
+    try tap(ui.tabButton(.info));
+    try tap(ui.tabButton(.today));
+    for ([_]ui.TabId{ .info, .hint, .memo }) |want| {
+        if (!ui.back()) return error.TestBackNotHandled;
+        settle();
+        if (ui.currentTab() != want) {
+            std.debug.print("test: FAIL, back went to {s}, expected {s}\n", .{ @tagName(ui.currentTab()), @tagName(want) });
+            return error.TestFailed;
+        }
+    }
+    if (ui.back()) return error.TestBackShouldExit;
 
     // --- Hint: add, add invalid, edit ---
     try tap(ui.tabButton(.hint));
@@ -617,6 +631,28 @@ fn runTest() !void {
     try tap(ui.refs.insert_first_prefix_btn);
     try expectMsg(.memo, "Record has been saved.");
     try expectCount(start + 2);
+
+    // Paste: the clipboard text becomes a new memo; an empty clipboard does not
+    _ = sdl.SDL_SetClipboardText("");
+    try tap(ui.refs.memo_paste_btn);
+    try expectMsg(.memo, "The clipboard is empty.");
+    try expectCount(start + 2);
+    _ = sdl.SDL_SetClipboardText("  pasted from the clipboard\n");
+    try tap(ui.refs.memo_paste_btn);
+    try expectMsg(.memo, "Record has been saved.");
+    try expectCount(start + 3);
+    {
+        const page = try db.memoPage(std.heap.page_allocator, "", 1);
+        defer dbm.freeMemos(std.heap.page_allocator, page);
+        if (!std.mem.eql(u8, page[0].body, "pasted from the clipboard")) {
+            std.debug.print("test: FAIL, pasted memo '{s}'\n", .{page[0].body});
+            return error.TestFailed;
+        }
+        if (!try db.memoDelete(page[0].id)) return error.TestFailed;
+    }
+    try tap(ui.tabButton(.today));
+    try tap(ui.tabButton(.memo));
+    shot("05b_memo_paste");
 
     // link click: first record (newest) is "ddg: zig lvgl"
     try tapAt(ui.refs.memo_first_body, 15); // on the link text (left side)
