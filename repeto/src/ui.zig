@@ -1151,11 +1151,17 @@ fn onMemoNew(_: ?*lv.lv_event_t) callconv(.c) void {
     renderMemoInsert();
 }
 
-/// Saves the clipboard text as a new memo.
+/// Saves the clipboard text as a new memo with the "define:" hint.
 fn onMemoPaste(_: ?*lv.lv_event_t) callconv(.c) void {
     const clip = sdl.SDL_GetClipboardText() orelse return showMsg(.memo, .warning, "The clipboard is empty.");
     defer sdl.SDL_free(clip);
-    const body = std.mem.trim(u8, std.mem.span(clip), " \t\r\n");
+    const pasted = std.mem.trim(u8, std.mem.span(clip), " \t\r\n");
+    if (pasted.len == 0) return showMsg(.memo, .warning, "The clipboard is empty.");
+    var body_buf: [1024]u8 = undefined;
+    const body = if (std.mem.startsWith(u8, pasted, "define:"))
+        pasted
+    else
+        std.fmt.bufPrint(&body_buf, "define: {s}", .{pasted}) catch pasted;
     db.memoInsert(body) catch |err| {
         switch (err) {
             error.Empty => showMsg(.memo, .warning, "The clipboard is empty."),

@@ -644,7 +644,7 @@ fn runTest() !void {
     {
         const page = try db.memoPage(std.heap.page_allocator, "", 1);
         defer dbm.freeMemos(std.heap.page_allocator, page);
-        if (!std.mem.eql(u8, page[0].body, "pasted from the clipboard")) {
+        if (!std.mem.eql(u8, page[0].body, "define: pasted from the clipboard")) {
             std.debug.print("test: FAIL, pasted memo '{s}'\n", .{page[0].body});
             return error.TestFailed;
         }
